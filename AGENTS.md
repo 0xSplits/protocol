@@ -6,7 +6,7 @@ You are helping someone use the Splits protocol contracts. Splits no longer runs
 
 1. **Their address**, or the contract address they care about.
 2. **Which chain or chains.** If they don't know, ask which network they used. Their address alone doesn't tell you.
-3. **An RPC URL for each chain.** If they don't have one, suggest a free account with a provider such as Alchemy or Infura. Finding contracts scans event logs from the contracts' deployment blocks, which takes many requests on a free plan.
+3. **An RPC URL for each chain.** If they don't have one, point them to [Setup](guides/README.md#setup): finding contracts scans event logs from the contracts' deployment blocks, which needs a plan with a large `eth_getLogs` block range. Reading or acting on a contract they already know works on any plan.
 4. **How they sign**, but only if a transaction is needed: a Foundry keystore (`--account`), a hardware wallet (`--ledger`), or a multisig, where you give them calldata to submit in its own interface.
 
 Never ask for a private key or seed phrase, and don't accept one if offered. Point the user to [signing transactions](guides/README.md#signing-transactions) instead.
@@ -17,6 +17,7 @@ Never ask for a private key or seed phrase, and don't accept one if offered. Poi
 |---|---|
 | Setup, conventions, signing | [guides/README.md](guides/README.md) |
 | Find the contracts an address receives from or controls | Run `node scripts/find-contracts.mjs --address $ME` from the repo root, with `RPC_URL` exported (Node.js 18+, no install). [guides/find-your-contracts.md](guides/find-your-contracts.md) explains the output and how to check it by hand. |
+| Look an address up without scanning (data as of the snapshot's block, any chain the old indexer covered, including shut-down chains) | [guides/snapshot.md](guides/snapshot.md) |
 | Read, distribute, create or update a split | [guides/splits.md](guides/splits.md) |
 | Withdraw earnings | [guides/withdraw.md](guides/withdraw.md) |
 | Waterfall, swapper, vesting, pass-through wallet | [guides/waterfall.md](guides/waterfall.md), [guides/swapper.md](guides/swapper.md), [guides/vesting.md](guides/vesting.md), [guides/pass-through-wallet.md](guides/pass-through-wallet.md) |

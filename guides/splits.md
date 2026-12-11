@@ -71,8 +71,6 @@ cast call $SPLIT "paused()(bool)" --rpc-url $RPC_URL       # true: only the owne
 
 ### v1, on every chain except Ethereum mainnet
 
-On Sepolia, the second SplitMain (`SplitMainAlt` in the deployments file) emits short events like Ethereum mainnet's. If `getHash` is nonzero there, set `SPLIT_MAIN` to it and follow [v1 on Ethereum mainnet](#v1-on-ethereum-mainnet).
-
 `CreateSplit` and `UpdateSplit` include the full split. Take the latest `UpdateSplit`, or `CreateSplit` if it was never updated:
 
 ```sh

@@ -7,7 +7,7 @@ When these docs and the contract source disagree, the source is right.
 | Contract | Page | Source |
 |---|---|---|
 | Split v2 (push and pull) | [split-v2.md](split-v2.md) | [splits-contracts-monorepo](https://github.com/0xSplits/splits-contracts-monorepo/tree/main/packages/splits-v2) |
-| Warehouse (v2 balances) | [warehouse.md](warehouse.md) | same |
+| Warehouse (v2 balances) | [warehouse.md](warehouse.md) | [splits-contracts-monorepo](https://github.com/0xSplits/splits-contracts-monorepo/tree/main/packages/splits-v2) |
 | Split v1 (`SplitMain`) | [split-v1.md](split-v1.md) | [splits-contracts](https://github.com/0xSplits/splits-contracts) |
 | Waterfall | [waterfall.md](waterfall.md) | [splits-waterfall](https://github.com/0xSplits/splits-waterfall) |
 | Swapper | [swapper.md](swapper.md) | [splits-swapper](https://github.com/0xSplits/splits-swapper) |

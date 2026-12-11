@@ -4,13 +4,9 @@
   "testnet": true,
   "contracts": {
     "SplitMain": { "address": "0x5924cD81dC672151527B1E4b5Ef57B69cBD07Eda", "deployBlock": 26525166 },
-    "SplitWalletImpl": { "address": "0x8EfE568278b40316Ac2aebF92453A0FEcD891D7B", "deployBlock": 26525166 },
     "WaterfallModuleFactory": { "address": "0xB7CCCcCeb459F0910589556123dC5fA6DC8dE4E0", "deployBlock": 26525498 },
-    "WaterfallModuleImpl": { "address": "0xB2641a863d9832e11181103038566752b852E7c4", "deployBlock": 26525498 },
     "VestingModuleFactory": { "address": "0x7205d93721837c45Be23C930D9fba842e968Ad69", "deployBlock": 26525291 },
-    "VestingModuleImpl": { "address": "0x775B6e1CBcA6149875355e64450aAd9e645e6c2D", "deployBlock": 26525291 },
     "LiquidSplitFactory": { "address": "0xCDe071bE119024EdC970B3Da15003ee834ae40D2", "deployBlock": 26525986 },
-    "LiquidSplitImpl": { "address": "0x306306EB890B79bA98CFF84a1637e2B64c4092b4", "deployBlock": 26525986 },
     "RecoupFactory": { "address": "0x5ff0C88311F79803B43e9Dc3F2B20F49A6b680fd", "deployBlock": 27904023 }
   }
 }

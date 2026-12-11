@@ -17,7 +17,7 @@ Open source, onchain payment contracts: splits, waterfalls, swappers, vesting an
 
 | I want to | Guide |
 |---|---|
-| Find the splits (and other contracts) I receive from | [Find your contracts](guides/find-your-contracts.md) |
+| Find the splits (and other contracts) I receive from | [Find your contracts](guides/find-your-contracts.md), or look yourself up in the [indexer snapshot](guides/snapshot.md) |
 | See a split's recipients and balances | [Read a split](guides/splits.md#read-a-split) |
 | Distribute a split's balance | [Distribute](guides/splits.md#distribute) |
 | Withdraw what I've earned | [Withdraw](guides/withdraw.md) |
@@ -58,9 +58,12 @@ Shared libraries live in [splits-utils](https://github.com/0xSplits/splits-utils
 | Repo | Status |
 |---|---|
 | [splits-sdk](https://github.com/0xSplits/splits-sdk) | JS/TS SDK and React hooks. No longer maintained. Methods that send transactions or read directly from the chain still work. Methods that used the data API (`DataClient`, such as `getSplitMetadata` and `getUserEarnings`, and any call that looked up a split's recipients through it) no longer do. |
-| [splits-lite](https://github.com/0xSplits/splits-lite) | A minimal web app for creating v2 splits and viewing and distributing splits, which reads from the chain directly. You can run it yourself with your own RPC key. |
-| [splits-subgraph](https://github.com/0xSplits/splits-subgraph) | The original subgraphs. Archived. |
+| [splits-lite](https://github.com/0xSplits/splits-lite) | A minimal web app at [lite.splits.org](https://lite.splits.org) for creating v2 splits and for viewing and distributing v1 and v2 splits. It reads from the chain directly, and you can also run it yourself with your own RPC key. It does not support v1 splits on Ethereum mainnet or the other contract types; use the guides for those. |
+| [splits-subgraph-multichain](https://github.com/0xSplits/splits-subgraph-multichain) | The subgraph that indexed the protocol on every chain until the hosted data API shut down. Run it yourself if you need your own index. |
+| [splits-subgraph](https://github.com/0xSplits/splits-subgraph) | The earlier per-chain subgraphs. Archived. |
 
 ## Security
 
-See the [security policy](https://github.com/0xSplits/splits-contracts-monorepo/blob/main/SECURITY.md) for how to report a vulnerability.
+The protocol contracts are no longer covered by a bug bounty, and Splits does not pay rewards for reports about them. If you find a way that funds held by a protocol contract can be stolen or frozen, please still report it privately to [security@splits.org](mailto:security@splits.org) rather than disclosing it publicly.
+
+Splits' treasury contracts (the smart accounts in [splits-contracts-monorepo](https://github.com/0xSplits/splits-contracts-monorepo/tree/main/packages/smart-vaults)) are a separate product with their own bug bounty: see that repo's [security policy](https://github.com/0xSplits/splits-contracts-monorepo/blob/main/SECURITY.md).

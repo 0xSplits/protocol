@@ -4,6 +4,8 @@ Nothing onchain lists the Splits contracts that pay an address. Split recipients
 
 [`scripts/find-contracts.mjs`](../scripts/find-contracts.mjs) does that for one address on one chain. The rest of this page explains how it works, so you can check a result or do part of it by hand with `cast`.
 
+If you can't run a full scan (for example, your RPC plan has a small `eth_getLogs` range, or the chain has shut down), look yourself up in the [indexer snapshot](snapshot.md) instead. It's a backup with data up to a fixed block; the script gives the current state.
+
 ## Run the script
 
 ```sh
@@ -27,7 +29,7 @@ Run it from the repo root with Node.js 18 or newer, with `RPC_URL` exported as i
 }
 ```
 
-Each result says that `account` has `role` in `contract`. `share` is the fraction of the split that goes to `account` (`0.3` is 30%). Results with `depth` 0 name your address directly. Results with `depth` 1 or more are [nested](#nested-contracts): `via` is the chain of your contracts the money passes through on its way to you.
+Each result says that `account` has `role` in `contract`. `share` is the fraction of the split that goes to `account` (`0.3` is 30%), summed if `account` is listed more than once in the split. Results with `depth` 0 name your address directly. Results with `depth` 1 or more are [nested](#nested-contracts): `via` is the chain of your contracts the money passes through on its way to you.
 
 For a nested result, `share` is what that split pays the intermediate `account`, not you. Your effective share is the product of the shares along the way. Above, `0x…c` pays 2.8561% to `0x…b`, and `0x…b` pays 0.25% to you, so you get 0.028561 × 0.0025 ≈ 0.0071% of what `0x…c` distributes.
 
@@ -64,7 +66,7 @@ Every result is the current state: a split you were removed from is not listed, 
 
 ### Time and RPC cost
 
-A scan is a few hundred requests per chain and takes roughly 1–3 minutes on a paid plan. Ethereum mainnet v1 adds a `debug_traceTransaction` call for each split it can't rebuild from transaction input. On a public RPC that caps each `eth_getLogs` call at a small block range, a scan can take hours, and some public endpoints prune old logs and fail with errors such as `pruned history unavailable`.
+A scan is a few hundred requests per chain and takes roughly 1–3 minutes on Alchemy's pay-as-you-go plan, which accepts unlimited `eth_getLogs` block ranges on the major chains. Alchemy's free tier caps each `eth_getLogs` call at 10 blocks, which makes a full scan impractical. Ethereum mainnet v1 adds a `debug_traceTransaction` call for each split it can't rebuild from transaction input. On a public RPC that caps each `eth_getLogs` call at a small block range, a scan can take hours, and some public endpoints prune old logs and fail with errors such as `pruned history unavailable`.
 
 ### What it doesn't find
 
@@ -85,7 +87,7 @@ TO=$(cast block-number --rpc-url $RPC_URL)
 me=$(echo ${ME#0x} | tr 'A-F' 'a-f')      # your address as it appears in log data: lowercase, no 0x
 ```
 
-Some chains have a second live deployment of a contract, listed as `<Name>Alt` (for example `PassThroughWalletFactoryAlt` on Ethereum). Contracts were created through both, so scan both.
+A chain can have a second live deployment of a contract, listed as `<Name>Alt`. Ethereum's `PassThroughWalletFactoryAlt` is one. Contracts were created through both, so scan both.
 
 ### Scan logs in chunks
 
@@ -120,7 +122,7 @@ A v1 split can be updated by its controller and a v2 split by its owner, and eac
 
 ### v1 splits
 
-On every chain except Ethereum mainnet, SplitMain's events carry the recipients. Sepolia's second SplitMain (`SplitMainAlt` in `deployments/11155111.json`) is the other exception: like mainnet, it emits [short events](#ethereum-mainnet-v1-splits). Elsewhere they are:
+On every chain except Ethereum mainnet, SplitMain's events carry the recipients. Mainnet's events are [shorter](#ethereum-mainnet-v1-splits). Elsewhere they are:
 
 ```
 CreateSplit(address indexed split, address[] accounts, uint32[] percentAllocations, uint32 distributorFee, address controller)
@@ -167,7 +169,7 @@ Keep the lines that end in your address.
 
 ### Ethereum mainnet v1 splits
 
-Ethereum's SplitMain, and `SplitMainAlt` on Sepolia, emit only the split address:
+Ethereum's SplitMain emits only the split address:
 
 ```
 CreateSplit(address indexed split)

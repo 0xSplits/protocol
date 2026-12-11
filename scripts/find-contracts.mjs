@@ -920,18 +920,25 @@ async function main() {
 
   // Direct matches, then contracts that pay into a found contract (up to --depth levels).
   const results = []
-  const seen = new Set()
+  const seen = new Map() // key -> result, to merge an account listed more than once in one split
   let frontier = new Map([[target, null]]) // account -> via chain
   for (let depth = 0; depth <= opts.depth && frontier.size; depth++) {
     const next = new Map()
     for (const e of edges) {
       if (!frontier.has(e.account)) continue
       if (depth > 0 && !PAYEE_ROLES.has(e.role)) continue
-      const key = `${e.contract}|${e.role}|${e.account}`
-      if (seen.has(key)) continue
-      seen.add(key)
+      // Each waterfall tranche is its own result; a split recipient listed twice gets one result with the summed share.
+      const key = `${e.contract}|${e.role}|${e.account}|${e.tranche ?? ''}`
+      const prev = seen.get(key)
+      if (prev) {
+        if (prev.depth === depth && typeof prev.share === 'number' && typeof e.share === 'number')
+          prev.share = Number((prev.share + e.share).toFixed(12))
+        continue
+      }
       const via = depth === 0 ? undefined : [...(frontier.get(e.account) || []), e.account]
-      results.push({ chainId, ...e, depth, ...(via ? { via } : {}) })
+      const result = { chainId, ...e, depth, ...(via ? { via } : {}) }
+      seen.set(key, result)
+      results.push(result)
       if (PAYEE_ROLES.has(e.role) && e.contract !== target && !next.has(e.contract) && !frontier.has(e.contract))
         next.set(e.contract, via || [])
     }

@@ -4,7 +4,7 @@ Step-by-step recipes for using the Splits contracts directly, with [Foundry's `c
 
 | I want to | Guide |
 |---|---|
-| Find the splits (and other contracts) I receive from | [find-your-contracts.md](find-your-contracts.md) |
+| Find the splits (and other contracts) I receive from | [find-your-contracts.md](find-your-contracts.md), or the [indexer snapshot](snapshot.md) |
 | See a split's recipients and balances | [splits.md#read-a-split](splits.md#read-a-split) |
 | Distribute a split's balance | [splits.md#distribute](splits.md#distribute) |
 | Withdraw what I've earned | [withdraw.md](withdraw.md) |
@@ -14,7 +14,7 @@ Step-by-step recipes for using the Splits contracts directly, with [Foundry's `c
 ## Setup
 
 1. **Install Foundry** for `cast`: `curl -L https://foundry.paradigm.xyz | bash`, then run `foundryup` in a new terminal.
-2. **Get an RPC URL** for each chain you use. Any provider works (Alchemy, Infura, QuickNode, or a public endpoint). Finding contracts means scanning event logs, and providers cap how many blocks one `eth_getLogs` request can cover, so a paid plan or a provider with a large range limit saves time.
+2. **Get an RPC URL** for each chain you use. Any provider works (Alchemy, Infura, QuickNode, or a public endpoint). Finding contracts means scanning event logs, and providers cap how many blocks one `eth_getLogs` request can cover, so pick a plan with a large range limit. Alchemy's pay-as-you-go plan worked well in testing; its free tier allows only 10 blocks per call, which is too small for finding contracts.
 3. **Set the variables the guides use:**
 
    ```sh
