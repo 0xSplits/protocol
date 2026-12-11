@@ -87,7 +87,7 @@ TO=$(cast block-number --rpc-url $RPC_URL)
 me=$(echo ${ME#0x} | tr 'A-F' 'a-f')      # your address as it appears in log data: lowercase, no 0x
 ```
 
-A chain can have a second live deployment of a contract, listed as `<Name>Alt`. Ethereum's `PassThroughWalletFactoryAlt` is one. Contracts were created through both, so scan both.
+On Ethereum, pass-through wallets were created by two factories, `PassThroughWalletFactory` and `PassThroughWalletFactoryAlt`, so scan both.
 
 ### Scan logs in chunks
 

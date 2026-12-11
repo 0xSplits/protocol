@@ -64,6 +64,6 @@ Shared libraries live in [splits-utils](https://github.com/0xSplits/splits-utils
 
 ## Security
 
-The protocol contracts are no longer covered by a bug bounty, and Splits does not pay rewards for reports about them. If you find a way that funds held by a protocol contract can be stolen or frozen, please still report it privately to [security@splits.org](mailto:security@splits.org) rather than disclosing it publicly.
+The protocol contracts listed above, including Splits v2 (whose source is in splits-contracts-monorepo), are no longer covered by a bug bounty, and Splits does not pay rewards for reports about them. If you find a way that funds held by a protocol contract can be stolen or frozen, please still report it privately to [security@splits.org](mailto:security@splits.org) rather than disclosing it publicly.
 
 Splits' treasury contracts (the smart accounts in [splits-contracts-monorepo](https://github.com/0xSplits/splits-contracts-monorepo/tree/main/packages/smart-vaults)) are a separate product with their own bug bounty: see that repo's [security policy](https://github.com/0xSplits/splits-contracts-monorepo/blob/main/SECURITY.md).

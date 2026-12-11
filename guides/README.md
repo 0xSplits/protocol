@@ -14,7 +14,7 @@ Step-by-step recipes for using the Splits contracts directly, with [Foundry's `c
 ## Setup
 
 1. **Install Foundry** for `cast`: `curl -L https://foundry.paradigm.xyz | bash`, then run `foundryup` in a new terminal.
-2. **Get an RPC URL** for each chain you use. Any provider works (Alchemy, Infura, QuickNode, or a public endpoint). Finding contracts means scanning event logs, and providers cap how many blocks one `eth_getLogs` request can cover, so pick a plan with a large range limit. Alchemy's pay-as-you-go plan worked well in testing; its free tier allows only 10 blocks per call, which is too small for finding contracts.
+2. **Get an RPC URL** for each chain you use. Any provider works (Alchemy, Infura, QuickNode, or a public endpoint). Finding contracts means scanning event logs, and providers cap how many blocks one `eth_getLogs` request can cover, so pick a plan with a large range limit (see [time and RPC cost](find-your-contracts.md#time-and-rpc-cost) for what Alchemy's plans allow).
 3. **Set the variables the guides use:**
 
    ```sh

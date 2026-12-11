@@ -1,6 +1,6 @@
 # Agent guide
 
-You are helping someone use the Splits protocol contracts. Splits no longer runs an app or API for them: there is no Explorer, no subgraph, and no GraphQL endpoint. Everything you do reads from and writes to the chain through an RPC endpoint, mostly with Foundry's `cast`.
+You are helping someone use the Splits protocol contracts. Splits no longer runs an app or API for them: there is no Explorer, no hosted subgraph, and no GraphQL endpoint. Everything you do reads from and writes to the chain through an RPC endpoint, mostly with Foundry's `cast`.
 
 ## What to ask the user for
 
