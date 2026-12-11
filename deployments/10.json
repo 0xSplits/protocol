@@ -1,0 +1,28 @@
+{
+  "chainId": 10,
+  "name": "Optimism",
+  "testnet": false,
+  "contracts": {
+    "SplitMain": { "address": "0x2ed6c4B5dA6378c7897AC67Ba9e43102Feb694EE", "deployBlock": 24704537 },
+    "SplitsWarehouse": { "address": "0x8fb66F38cF86A3d5e8768f8F1754A24A6c661Fb8", "deployBlock": 117327692 },
+    "PullSplitFactory": { "address": "0x80f1B766817D04870f115fEBbcCADF8DBF75E017", "deployBlock": 117330561 },
+    "PushSplitFactory": { "address": "0xaDC87646f736d6A82e9a6539cddC488b2aA07f38", "deployBlock": 117330561 },
+    "PullSplitFactoryV2.1": { "address": "0x5cbA88D55Cec83caD5A105Ad40C8c9aF20bE21d1", "deployBlock": 129676643 },
+    "PushSplitFactoryV2.1": { "address": "0xDc6259E13ec0621e6F19026b2e49D846525548Ed", "deployBlock": 129676643 },
+    "PullSplitFactoryV2.2": { "address": "0x6B9118074aB15142d7524E8c4ea8f62A3Bdb98f1", "deployBlock": 138165376 },
+    "PushSplitFactoryV2.2": { "address": "0x8E8eB0cC6AE34A38B67D5Cf91ACa38f60bc3Ecf4", "deployBlock": 138165378 },
+    "WaterfallModuleFactory": { "address": "0x4Df01754eBd055498C8087b1e9a5c7a9ad19b0F6", "deployBlock": 27641475 },
+    "VestingModuleFactory": { "address": "0x0a2841630f198745a55C4dab3fE98f77271949E5", "deployBlock": 24756353 },
+    "LiquidSplitFactory": { "address": "0xdEcd8B99b7F763e16141450DAa5EA414B7994831", "deployBlock": 31292536 },
+    "SwapperFactory": { "address": "0xa244bbe019cf1BA177EE5A532250be2663Fb55cA", "deployBlock": 113418545 },
+    "UniV3Swap": { "address": "0x8d582AEDf0326348960054021ab0b748B3A2BA66", "deployBlock": 114751139 },
+    "UniversalSwap": { "address": "0xD0647614BEb4A003095596826116F43D8461AF5e", "deployBlock": 141522987 },
+    "PassThroughWalletFactory": { "address": "0x52d6838957ec268cc5B50F17F9b490cbAb0A9E40", "deployBlock": 113418975 },
+    "DiversifierFactory": { "address": "0x1f3f5C7342Ae19E2b35b657864106f227201eF8A", "deployBlock": 113419127 },
+    "RecoupFactory": { "address": "0xCbB386B801Ec72A5aB02AEB723dECd12f96EdE41", "deployBlock": 79601439 },
+    "UniV3OracleFactory": { "address": "0x73b3B74865eE1dc996Ac8EbD31C45CFb4f38e39F", "deployBlock": 113418280 },
+    "UniV3OracleDefault": { "address": "0x6D55930014eCAF994B9D71a9917364f91CB20345", "deployBlock": 113419692 },
+    "ChainlinkOracleFactory": { "address": "0xD28182C2E11519ad081E7fa9da711274b7096098", "deployBlock": 113420120 },
+    "ChainlinkOracleDefault": { "address": "0xf7D052B65959D745418D22417f3Bbe2e937a7bc0", "deployBlock": 113421176 }
+  }
+}

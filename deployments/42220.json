@@ -1,0 +1,12 @@
+{
+  "chainId": 42220,
+  "name": "Celo",
+  "testnet": false,
+  "contracts": {
+    "SplitMain": { "address": "0x2ed6c4B5dA6378c7897AC67Ba9e43102Feb694EE", "deployBlock": 29965689 },
+    "SplitsWarehouse": { "address": "0x8fb66F38cF86A3d5e8768f8F1754A24A6c661Fb8", "deployBlock": 45209822 },
+    "PullSplitFactoryV2.2": { "address": "0x6B9118074aB15142d7524E8c4ea8f62A3Bdb98f1", "deployBlock": 45210065 },
+    "PushSplitFactoryV2.2": { "address": "0x8E8eB0cC6AE34A38B67D5Cf91ACa38f60bc3Ecf4", "deployBlock": 45210154 },
+    "VestingModuleFactory": { "address": "0x0a2841630f198745a55C4dab3fE98f77271949E5", "deployBlock": 29965764 }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "chainId": 4663,
+  "name": "Robinhood Chain",
+  "testnet": false,
+  "contracts": {
+    "SplitsWarehouse": { "address": "0x8fb66F38cF86A3d5e8768f8F1754A24A6c661Fb8", "deployBlock": 60856806 },
+    "PullSplitFactoryV2.2": { "address": "0x6B9118074aB15142d7524E8c4ea8f62A3Bdb98f1", "deployBlock": 60866871 },
+    "PushSplitFactoryV2.2": { "address": "0x8E8eB0cC6AE34A38B67D5Cf91ACa38f60bc3Ecf4", "deployBlock": 60866893 },
+    "SwapperFactory": { "address": "0xa244bbe019cf1BA177EE5A532250be2663Fb55cA", "deployBlock": 75871211 },
+    "UniversalSwap": { "address": "0xD0647614BEb4A003095596826116F43D8461AF5e", "deployBlock": 75897427 }
+  }
+}

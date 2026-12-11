@@ -1,0 +1,12 @@
+{
+  "chainId": 98867,
+  "name": "Plume Testnet",
+  "testnet": true,
+  "contracts": {
+    "SplitsWarehouse": { "address": "0x8fb66F38cF86A3d5e8768f8F1754A24A6c661Fb8", "deployBlock": 1759 },
+    "PullSplitFactoryV2.1": { "address": "0x5cbA88D55Cec83caD5A105Ad40C8c9aF20bE21d1", "deployBlock": 1760 },
+    "PushSplitFactoryV2.1": { "address": "0xDc6259E13ec0621e6F19026b2e49D846525548Ed", "deployBlock": 1764 },
+    "PullSplitFactoryV2.2": { "address": "0x6B9118074aB15142d7524E8c4ea8f62A3Bdb98f1", "deployBlock": 14125301 },
+    "PushSplitFactoryV2.2": { "address": "0x8E8eB0cC6AE34A38B67D5Cf91ACa38f60bc3Ecf4", "deployBlock": 14125302 }
+  }
+}

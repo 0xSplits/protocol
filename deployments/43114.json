@@ -1,0 +1,15 @@
+{
+  "chainId": 43114,
+  "name": "Avalanche C-Chain",
+  "testnet": false,
+  "contracts": {
+    "SplitMain": { "address": "0x2ed6c4B5dA6378c7897AC67Ba9e43102Feb694EE", "deployBlock": 25125818 },
+    "SplitsWarehouse": { "address": "0x8fb66F38cF86A3d5e8768f8F1754A24A6c661Fb8", "deployBlock": 72287712 },
+    "PullSplitFactoryV2.2": { "address": "0x6B9118074aB15142d7524E8c4ea8f62A3Bdb98f1", "deployBlock": 72287954 },
+    "PushSplitFactoryV2.2": { "address": "0x8E8eB0cC6AE34A38B67D5Cf91ACa38f60bc3Ecf4", "deployBlock": 72287989 },
+    "WaterfallModuleFactory": { "address": "0x4Df01754eBd055498C8087b1e9a5c7a9ad19b0F6", "deployBlock": 25126356 },
+    "VestingModuleFactory": { "address": "0x0a2841630f198745a55C4dab3fE98f77271949E5", "deployBlock": 25126184 },
+    "LiquidSplitFactory": { "address": "0xdEcd8B99b7F763e16141450DAa5EA414B7994831", "deployBlock": 25126507 },
+    "RecoupFactory": { "address": "0xCbB386B801Ec72A5aB02AEB723dECd12f96EdE41", "deployBlock": 27227712 }
+  }
+}
