@@ -1,0 +1,29 @@
+{
+  "chainId": 56,
+  "name": "BNB Smart Chain",
+  "testnet": false,
+  "contracts": {
+    "SplitMain": { "address": "0x5924cD81dC672151527B1E4b5Ef57B69cBD07Eda", "deployBlock": 24962607 },
+    "SplitWalletImpl": { "address": "0x8EfE568278b40316Ac2aebF92453A0FEcD891D7B", "deployBlock": 24962607 },
+    "SplitsWarehouse": { "address": "0x8fb66F38cF86A3d5e8768f8F1754A24A6c661Fb8", "deployBlock": 37570236 },
+    "PullSplitFactory": { "address": "0x80f1B766817D04870f115fEBbcCADF8DBF75E017", "deployBlock": 37570286 },
+    "PushSplitFactory": { "address": "0xaDC87646f736d6A82e9a6539cddC488b2aA07f38", "deployBlock": 37570286 },
+    "PullSplitImpl": { "address": "0x6291497D1206618fC810900d2e7e9AF6Aa1F1b99", "deployBlock": 37570286 },
+    "PushSplitImpl": { "address": "0x0285B37453F73f8dE94De0cAEf8108bC8431BE34", "deployBlock": 37570286 },
+    "PullSplitFactoryV2.1": { "address": "0x5cbA88D55Cec83caD5A105Ad40C8c9aF20bE21d1", "deployBlock": 45124754 },
+    "PushSplitFactoryV2.1": { "address": "0xDc6259E13ec0621e6F19026b2e49D846525548Ed", "deployBlock": 45124754 },
+    "PullSplitImplV2.1": { "address": "0xF9C25250523Df26343222fC46de932355B850c97", "deployBlock": 45124754 },
+    "PushSplitImplV2.1": { "address": "0x3f81D81e0884abD8Cc4583a704a9397972623214", "deployBlock": 45124754 },
+    "PullSplitFactoryV2.2": { "address": "0x6B9118074aB15142d7524E8c4ea8f62A3Bdb98f1", "deployBlock": 53242287 },
+    "PushSplitFactoryV2.2": { "address": "0x8E8eB0cC6AE34A38B67D5Cf91ACa38f60bc3Ecf4", "deployBlock": 53242290 },
+    "PullSplitImplV2.2": { "address": "0x98254AeDb6B2c30b70483064367f0BA24ca86244", "deployBlock": 53242287 },
+    "PushSplitImplV2.2": { "address": "0x1e2086A7e84a32482ac03000D56925F607CCB708", "deployBlock": 53242290 },
+    "WaterfallModuleFactory": { "address": "0xB7CCCcCeb459F0910589556123dC5fA6DC8dE4E0", "deployBlock": 24962939 },
+    "WaterfallModuleImpl": { "address": "0xB2641a863d9832e11181103038566752b852E7c4", "deployBlock": 24962939 },
+    "VestingModuleFactory": { "address": "0x7205d93721837c45Be23C930D9fba842e968Ad69", "deployBlock": 24962810 },
+    "VestingModuleImpl": { "address": "0x775B6e1CBcA6149875355e64450aAd9e645e6c2D", "deployBlock": 24962810 },
+    "LiquidSplitFactory": { "address": "0xCDe071bE119024EdC970B3Da15003ee834ae40D2", "deployBlock": 24963441 },
+    "LiquidSplitImpl": { "address": "0x306306EB890B79bA98CFF84a1637e2B64c4092b4", "deployBlock": 24963441 },
+    "RecoupFactory": { "address": "0x5ff0C88311F79803B43e9Dc3F2B20F49A6b680fd", "deployBlock": 26327011 }
+  }
+}

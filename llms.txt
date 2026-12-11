@@ -1,0 +1,24 @@
+# Splits Protocol
+
+> Open source onchain payment contracts (splits, waterfalls, swappers, vesting, pass-through wallets) on many EVM chains. Splits no longer runs an app or API for the protocol; use the contracts directly with your own RPC endpoint and Foundry's cast. Start with AGENTS.md.
+
+## Start here
+
+- [AGENTS.md](https://github.com/0xSplits/protocol/blob/main/AGENTS.md): what to ask the user, where to look, rules for transactions
+- [README.md](https://github.com/0xSplits/protocol/blob/main/README.md): what changed, every contract and repo
+
+## Guides
+
+- [Setup and conventions](https://github.com/0xSplits/protocol/blob/main/guides/README.md)
+- [Find your contracts](https://github.com/0xSplits/protocol/blob/main/guides/find-your-contracts.md): every split, waterfall, swapper, vesting module and pass-through wallet an address receives from or controls
+- [Splits](https://github.com/0xSplits/protocol/blob/main/guides/splits.md): read, distribute, create, update (v1 and v2)
+- [Withdraw](https://github.com/0xSplits/protocol/blob/main/guides/withdraw.md): v1 SplitMain and v2 SplitsWarehouse
+- [Waterfall](https://github.com/0xSplits/protocol/blob/main/guides/waterfall.md)
+- [Swapper](https://github.com/0xSplits/protocol/blob/main/guides/swapper.md)
+- [Vesting](https://github.com/0xSplits/protocol/blob/main/guides/vesting.md)
+- [Pass-through wallet](https://github.com/0xSplits/protocol/blob/main/guides/pass-through-wallet.md)
+
+## Reference
+
+- [Deployments](https://github.com/0xSplits/protocol/blob/main/deployments/README.md): addresses and deployment blocks per chain; machine-readable in deployments/<chainId>.json
+- [Docs](https://github.com/0xSplits/protocol/blob/main/docs/README.md): how each contract works, functions and events, v1 vs v2 versions

@@ -1,0 +1,318 @@
+# Find your contracts
+
+Nothing onchain lists the Splits contracts that pay an address. Split recipients live in event data, not in indexed topics, so no RPC query can filter on them. To find them, read every creation and update event since each factory was deployed, decode it, and keep the ones that name you.
+
+[`scripts/find-contracts.mjs`](../scripts/find-contracts.mjs) does that for one address on one chain. The rest of this page explains how it works, so you can check a result or do part of it by hand with `cast`.
+
+## Run the script
+
+```sh
+node scripts/find-contracts.mjs --address $ME > my-contracts.json
+```
+
+Run it from the repo root with Node.js 18 or newer, with `RPC_URL` exported as in [setup](README.md#setup) (or pass `--rpc <url>`, which leaves the URL in your shell history). It needs no `npm install`. It reads contract addresses and deploy blocks from `deployments/<chainId>.json` for the chain the RPC is on, prints progress to stderr, and writes the results to stdout. Run it once per chain.
+
+```json
+{
+  "chainId": 8453,
+  "address": "0x…me",
+  "toBlock": 69128305,
+  "scanned": ["SplitMain", "PullSplitFactory", "PushSplitFactory", "…"],
+  "results": [
+    { "chainId": 8453, "contract": "0x…a", "type": "splitV1", "role": "recipient", "account": "0x…me", "share": 0.3, "depth": 0 },
+    { "chainId": 8453, "contract": "0x…b", "type": "splitV2.2-push", "role": "recipient", "account": "0x…me", "share": 0.0025, "depth": 0 },
+    { "chainId": 8453, "contract": "0x…c", "type": "splitV2.2-push", "role": "recipient", "account": "0x…b", "share": 0.028561, "depth": 1, "via": ["0x…b"] }
+  ],
+  "warnings": []
+}
+```
+
+Each result says that `account` has `role` in `contract`. `share` is the fraction of the split that goes to `account` (`0.3` is 30%). Results with `depth` 0 name your address directly. Results with `depth` 1 or more are [nested](#nested-contracts): `via` is the chain of your contracts the money passes through on its way to you.
+
+For a nested result, `share` is what that split pays the intermediate `account`, not you. Your effective share is the product of the shares along the way. Above, `0x…c` pays 2.8561% to `0x…b`, and `0x…b` pays 0.25% to you, so you get 0.028561 × 0.0025 ≈ 0.0071% of what `0x…c` distributes.
+
+Results also list contracts you own or control, and other roles such as a swapper's beneficiary. To list just the splits that pay you directly:
+
+```sh
+jq -r '.results[] | select(.role == "recipient" and .depth == 0) | "\(.contract) \(.type) \(.share)"' my-contracts.json
+```
+
+| `type` | `role` | Meaning |
+|---|---|---|
+| `splitV1` | `recipient`, `controller` | A v1 split in SplitMain. The controller can update it. |
+| `splitV2.0-push`, `splitV2.1-pull`, … | `recipient`, `owner` | A v2 split, by factory version and push or pull. The owner can update it. |
+| `waterfall` | `tranche-recipient`, `non-waterfall-recipient` | A waterfall module. `tranche` is the tranche's index, from 0. |
+| `swapper` | `beneficiary`, `owner` | A swapper. |
+| `passThroughWallet` | `pass-through`, `owner` | A pass-through wallet. `pass-through` is where it forwards funds. |
+| `vesting` | `beneficiary` | A vesting module. |
+| `liquidSplit` | `holder` | You hold the liquid split's ERC1155 token. `balance` is how many units. |
+
+Every result is the current state: a split you were removed from is not listed, and owners, controllers, beneficiaries and pass-through addresses are read from the contract now, not from history.
+
+### Options
+
+| Flag | Use |
+|---|---|
+| `--format csv` | CSV instead of JSON. |
+| `--depth <n>` | How many levels of nested contracts to follow. Default 1. `0` lists only contracts that name your address. |
+| `--deployments <file>` | A deployments file other than `deployments/<chainId>.json`. |
+| `--contract Name=0x…[@block]` | Add or override a contract, e.g. `--contract SwapperFactory=0xa244…@7778070`. Without `@block`, the script finds the deploy block by binary search with `eth_getCode`. |
+| `--to-block <n>` | Stop at this block instead of the latest. |
+| `--max-range <n>` | Largest block range for one `eth_getLogs` call. Default 20,000,000. |
+| `--batch <n>` | Calls per JSON-RPC batch. Default 50. The script falls back to single calls if the RPC rejects batches. |
+| `--no-trace` | Ethereum mainnet only: don't call `debug_traceTransaction` (see [Ethereum mainnet v1](#ethereum-mainnet-v1-splits)). |
+
+### Time and RPC cost
+
+A scan is a few hundred requests per chain and takes roughly 1–3 minutes on a paid plan. Ethereum mainnet v1 adds a `debug_traceTransaction` call for each split it can't rebuild from transaction input. On a public RPC that caps each `eth_getLogs` call at a small block range, a scan can take hours, and some public endpoints prune old logs and fail with errors such as `pruned history unavailable`.
+
+### What it doesn't find
+
+- **Contracts not made by the factories in `deployments/`.** A split, swapper or liquid split deployed some other way doesn't appear in factory events. For example, some liquid splits were deployed directly rather than through `LiquidSplitFactory`.
+- **Diversifiers and recoups as such.** A diversifier is a pass-through wallet that forwards to a split of swappers, and a recoup is a waterfall in front of splits. The script finds those parts: the diversifier's owner shows up as the pass-through wallet's owner, and a recoup shows up as a waterfall and its splits.
+- **Pending control transfers.** A v1 split whose controller has started to hand control to you (`InitiateControlTransfer`) isn't yours until you call `acceptControl`, so it isn't listed.
+- **Liquid splits you hold through another contract.** Holder balances are checked for your address only, not for nested contracts.
+
+## How it works
+
+The sections below show each step with `cast` and `jq`. Set these first. Run from the repo root.
+
+```sh
+DEPLOYMENTS=deployments/$(cast chain-id --rpc-url $RPC_URL).json
+addr()  { jq -r ".contracts[\"$1\"].address" $DEPLOYMENTS; }
+block() { jq -r ".contracts[\"$1\"].deployBlock" $DEPLOYMENTS; }
+TO=$(cast block-number --rpc-url $RPC_URL)
+me=$(echo ${ME#0x} | tr 'A-F' 'a-f')      # your address as it appears in log data: lowercase, no 0x
+```
+
+Some chains have a second live deployment of a contract, listed as `<Name>Alt` (for example `PassThroughWalletFactoryAlt` on Ethereum). Contracts were created through both, so scan both.
+
+### Scan logs in chunks
+
+`cast logs` makes one `eth_getLogs` call, so a scan from a deploy block to today usually fails. This function splits the range, halves the chunk when the RPC returns an error, and prints one log per line:
+
+```sh
+# getlogs FROM TO <cast logs arguments...>
+getlogs() {
+  local from=$1 to=$2 step=${STEP:-100000} end out; shift 2
+  while [ "$from" -le "$to" ]; do
+    end=$(( from + step - 1 )); [ "$end" -gt "$to" ] && end=$to
+    if out=$(cast logs --from-block "$from" --to-block "$end" "$@" --json --rpc-url "$RPC_URL" 2>/dev/null); then
+      printf '%s' "$out" | jq -c '.[]'
+      echo "  $end / $to" >&2
+      from=$(( end + 1 ))
+    elif [ "$step" -gt 1 ]; then
+      step=$(( step / 2 ))
+    else
+      echo "eth_getLogs keeps failing at block $from" >&2; return 1
+    fi
+  done
+}
+```
+
+`STEP` sets the starting chunk. Use your provider's documented limit if you know it. Unlike the script, this function never grows the chunk again, so a large `STEP` that fails once stays halved.
+
+In `cast logs "<event signature>" <values...>`, the values filter the event's parameters in order, and every parameter counts, indexed or not. Pass `""` for each one you skip. The commands below are written that way.
+
+### Latest state wins
+
+A v1 split can be updated by its controller and a v2 split by its owner, and each update replaces the whole recipient list. Group the events by split and keep only the last one, by block number and then log index. If your address is in that last event, you are a recipient now. If it is only in earlier events, you were removed.
+
+### v1 splits
+
+On every chain except Ethereum mainnet, SplitMain's events carry the recipients. Sepolia's second SplitMain (`SplitMainAlt` in `deployments/11155111.json`) is the other exception: like mainnet, it emits [short events](#ethereum-mainnet-v1-splits). Elsewhere they are:
+
+```
+CreateSplit(address indexed split, address[] accounts, uint32[] percentAllocations, uint32 distributorFee, address controller)
+UpdateSplit(address indexed split, address[] accounts, uint32[] percentAllocations, uint32 distributorFee)
+ControlTransfer(address indexed split, address indexed previousController, address indexed newController)
+```
+
+Collect both events, keep the latest per split, and print the splits whose latest event names you:
+
+```sh
+SM=$(addr SplitMain); FROM=$(block SplitMain)
+getlogs $FROM $TO --address $SM "CreateSplit(address indexed split, address[] accounts, uint32[] percentAllocations, uint32 distributorFee, address controller)" > v1.jsonl
+getlogs $FROM $TO --address $SM "UpdateSplit(address indexed split, address[] accounts, uint32[] percentAllocations, uint32 distributorFee)" >> v1.jsonl
+
+jq -s -r --arg me "$me" '
+  group_by(.topics[1])
+  | map(max_by([(.blockNumber | length), .blockNumber, (.logIndex | length), .logIndex]))
+  | .[] | select(.data | contains($me)) | "0x" + .topics[1][26:]' v1.jsonl
+```
+
+`contains` matches your address anywhere in the event data, which in a `CreateSplit` includes the controller. To see the recipients of one split, decode its latest event:
+
+```sh
+cast abi-decode -i "f(address[],uint32[],uint32,address)" <data of a CreateSplit>
+cast abi-decode -i "f(address[],uint32[],uint32)" <data of an UpdateSplit>
+```
+
+Allocations are out of 1,000,000 (`50000` is 5%).
+
+**Controller.** The first controller is in `CreateSplit`, and later ones in `ControlTransfer`. Collect the candidates, then confirm each with `getController`:
+
+```sh
+CREATE=$(cast keccak "CreateSplit(address,address[],uint32[],uint32,address)")
+{
+  jq -r --arg c "$CREATE" --arg me "$me" 'select(.topics[0] == $c and .data[218:258] == $me) | "0x" + .topics[1][26:]' v1.jsonl
+  getlogs $FROM $TO --address $SM "ControlTransfer(address indexed split, address indexed previousController, address indexed newController)" "" "" $ME \
+    | jq -r '"0x" + .topics[1][26:]'
+} | sort -u | while read SPLIT; do
+  echo "$SPLIT $(cast call $SM 'getController(address)(address)' $SPLIT --rpc-url $RPC_URL)"
+done
+```
+
+Keep the lines that end in your address.
+
+### Ethereum mainnet v1 splits
+
+Ethereum's SplitMain, and `SplitMainAlt` on Sepolia, emit only the split address:
+
+```
+CreateSplit(address indexed split)
+UpdateSplit(address indexed split)
+```
+
+Onchain it stores only a hash of each split's recipients, allocations and fee. The recipients themselves exist only in the input of the transaction that created or last updated the split. There are about 4,400 v1 splits on Ethereum, so finding yours means rebuilding all of them. That is too slow to do by hand, so let the script do it. This is how:
+
+1. **List every split** with the two events above, and keep the latest event per split.
+2. **Read the transaction** behind each latest event (`eth_getTransactionByHash`). When it was sent straight to SplitMain, its input is one of:
+
+   ```
+   createSplit(address[] accounts, uint32[] percentAllocations, uint32 distributorFee, address controller)
+   updateSplit(address split, address[] accounts, uint32[] percentAllocations, uint32 distributorFee)
+   updateAndDistributeETH(address split, address[] accounts, uint32[] percentAllocations, uint32 distributorFee, address distributorAddress)
+   updateAndDistributeERC20(address split, address token, address[] accounts, uint32[] percentAllocations, uint32 distributorFee, address distributorAddress)
+   ```
+
+   When it went through a Safe (`execTransaction`), a multisend or a multicall, the SplitMain call is still copied byte for byte inside the outer input. The script searches the input for these four selectors and decodes from each match.
+3. **Check the hash.** SplitMain's `getHash(split)` returns `keccak256(abi.encodePacked(accounts, percentAllocations, distributorFee))`. A decoded call counts only if its hash matches. This rules out a different split's call in the same transaction, and anything that only looks like a call.
+4. **Trace what's left.** When a contract built the arguments itself, for example a liquid split updating its own split, they aren't in the transaction input. The script calls `debug_traceTransaction` with the `callTracer`, takes every call made to SplitMain, and checks the hash again. Your RPC must support `debug_traceTransaction` for this step. Alchemy's does; many providers offer it only on paid plans.
+
+Any split the script can't rebuild is listed under `warnings` with its transaction hash. With `--no-trace`, every split that needs a trace is a warning.
+
+To rebuild one split by hand, follow [splits.md](splits.md#v1-on-ethereum-mainnet).
+
+**Controller.** `getController(split)` works on Ethereum as on other chains. The script calls it for every v1 split.
+
+### v2 splits
+
+Each factory emits `SplitCreated` with the first recipients and the owner. Three versions of the event exist, and a factory can emit more than one:
+
+```
+SplitCreated(address indexed split, (address[],uint256[],uint256,uint16) splitParams, address owner, address creator)                 # v2.0, v2.1
+SplitCreated(address indexed split, (address[],uint256[],uint256,uint16) splitParams, address owner, address creator, bytes32 salt)   # v2.1, v2.2
+SplitCreated(address indexed split, (address[],uint256[],uint256,uint16) splitParams, address owner, address creator, uint256 nonce)  # v2.2
+```
+
+`splitParams` is `(recipients, allocations, totalAllocation, distributionIncentive)`. A recipient's share is its allocation divided by `totalAllocation`.
+
+Updates come from the split itself, as `SplitUpdated((address[],uint256[],uint256,uint16))`. v2.1 and v2.2 splits also emit it once at creation; v2.0 splits don't. Since every split emits it from its own address, scan it without `--address` and keep only events from splits the factories created:
+
+```sh
+SPLIT='(address[],uint256[],uint256,uint16)'
+: > v2.jsonl
+for F in PullSplitFactory PushSplitFactory PullSplitFactoryV2.1 PushSplitFactoryV2.1 PullSplitFactoryV2.2 PushSplitFactoryV2.2; do
+  [ "$(addr $F)" = null ] && continue
+  for SIG in "SplitCreated(address indexed,$SPLIT,address,address)" "SplitCreated(address indexed,$SPLIT,address,address,bytes32)" "SplitCreated(address indexed,$SPLIT,address,address,uint256)"; do
+    getlogs $(block $F) $TO --address $(addr $F) "$SIG" >> v2.jsonl
+  done
+done
+getlogs $(block PullSplitFactory) $TO "SplitUpdated($SPLIT)" >> v2.jsonl
+
+jq -s -r --arg me "$me" '
+  (map(select(.topics | length == 2) | {key: .topics[1][26:], value: true}) | from_entries) as $splits
+  | map(. + {split: (if (.topics | length) == 2 then .topics[1][26:] else .address[2:] end)})
+  | map(select($splits[.split]))
+  | group_by(.split)
+  | map(max_by([(.blockNumber | length), .blockNumber, (.logIndex | length), .logIndex]))
+  | .[] | select(.data | contains($me)) | "0x" + .split' v2.jsonl
+```
+
+Use the earliest factory deploy block for the `SplitUpdated` scan (`PullSplitFactory` here; check the file if a chain has no v2.0). As with v1, `contains` also matches the owner and creator fields of a `SplitCreated`. Decode a split's latest event to see whether you are a recipient:
+
+```sh
+cast abi-decode -i "f($SPLIT,address,address,bytes32)" <data of a SplitCreated>   # use the matching last type
+cast abi-decode -i "f($SPLIT)" <data of a SplitUpdated>
+```
+
+**Owner.** v2 splits emit `OwnershipTransferred(address indexed oldOwner, address indexed newOwner)` when created and when ownership moves. Many other contracts emit the same event, so keep only addresses that are v2 splits, then confirm with `owner()`:
+
+```sh
+getlogs $(block PullSplitFactory) $TO "OwnershipTransferred(address indexed oldOwner, address indexed newOwner)" "" $ME \
+  | jq -r '.address' | sort -u | while read A; do
+    echo "$A $(cast call $A 'owner()(address)' --rpc-url $RPC_URL)"
+  done
+```
+
+Keep the lines that end in your address and whose first address is in the factories' `SplitCreated` list. The same scan also turns up swappers, pass-through wallets and liquid splits you own, and contracts that have nothing to do with Splits.
+
+### Waterfalls
+
+Waterfall modules can't be changed, so the creation event is the final state:
+
+```
+CreateWaterfallModule(address indexed waterfallModule, address token, address nonWaterfallRecipient, address[] recipients, uint256[] thresholds)
+```
+
+```sh
+getlogs $(block WaterfallModuleFactory) $TO --address $(addr WaterfallModuleFactory) \
+  "CreateWaterfallModule(address indexed waterfallModule, address token, address nonWaterfallRecipient, address[] recipients, uint256[] thresholds)" \
+  | jq -r --arg me "$me" 'select(.data | contains($me)) | "0x" + .topics[1][26:]'
+```
+
+`contains` also matches the `token` field, which matters only if your address is a token. Decode with `cast abi-decode -i "f(address,address,address[],uint256[])" <data>`.
+
+### Swappers and pass-through wallets
+
+Owners can change a swapper's beneficiary and a pass-through wallet's destination at any time, and those events don't index the new address. Read the current value from every instance instead:
+
+```sh
+getlogs $(block SwapperFactory) $TO --address $(addr SwapperFactory) \
+  "CreateSwapper(address indexed swapper, (address,bool,address,address,address,uint32,((address,address),uint32)[]) params)" \
+  | jq -r '"0x" + .topics[1][26:]' | while read S; do
+    echo "$S beneficiary=$(cast call $S 'beneficiary()(address)' --rpc-url $RPC_URL) owner=$(cast call $S 'owner()(address)' --rpc-url $RPC_URL)"
+  done | grep -i ${ME#0x}
+
+getlogs $(block PassThroughWalletFactory) $TO --address $(addr PassThroughWalletFactory) \
+  "CreatePassThroughWallet(address indexed passThroughWallet, (address,bool,address) params)" \
+  | jq -r '"0x" + .topics[1][26:]' | while read W; do
+    echo "$W passThrough=$(cast call $W 'passThrough()(address)' --rpc-url $RPC_URL) owner=$(cast call $W 'owner()(address)' --rpc-url $RPC_URL)"
+  done | grep -i ${ME#0x}
+```
+
+Base has about 6,000 swappers, so this loop makes 12,000 calls there. The script batches them.
+
+### Vesting modules
+
+The beneficiary is indexed and can't change, so one filtered scan is enough:
+
+```sh
+getlogs $(block VestingModuleFactory) $TO --address $(addr VestingModuleFactory) \
+  "CreateVestingModule(address indexed vestingModule, address indexed beneficiary, uint256 vestingPeriod)" "" $ME \
+  | jq -r '"0x" + .topics[1][26:]'
+```
+
+### Liquid splits
+
+A liquid split's recipients are whoever holds its ERC1155 token (id `0`), in proportion to their balance. Holders change with every token transfer, so check your balance in each one:
+
+```sh
+getlogs $(block LiquidSplitFactory) $TO --address $(addr LiquidSplitFactory) "CreateLS1155Clone(address indexed ls)" \
+  | jq -r '"0x" + .topics[1][26:]' | while read LS; do
+    echo "$LS $(cast call $LS 'balanceOf(address,uint256)(uint256)' $ME 0 --rpc-url $RPC_URL)"
+  done | grep -v ' 0$'
+```
+
+Each liquid split also controls a v1 split, which it updates to match the holders whenever it distributes. So a holder can also show up as a recipient of that v1 split, as of the last distribution.
+
+To find liquid splits that weren't made by the factory, look for ERC1155 `TransferSingle` and `TransferBatch` events with your address as `to` (`cast logs "TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 amount)" "" "" $ME`). That returns every ERC1155 token you ever received, not only liquid splits, so check each contract before you trust it.
+
+## Nested contracts
+
+A split can pay another split, a swapper, or any other contract. If one of your splits is a recipient of a second split, part of the second split's money reaches you through the first. To find these, repeat the search with each contract you found as the address: a split that names your split as a recipient pays you indirectly.
+
+The script does this from the events it has already read, with no extra RPC calls. It follows only roles that move money (`recipient`, `tranche-recipient`, `non-waterfall-recipient`, `beneficiary`, `pass-through`), not `owner` or `controller`. The default `--depth 1` goes one level: contracts that pay into contracts that pay you. Raise it to go further.
+
+To get the money out of a nested split, distribute the outer split first, then the inner one. See [splits.md](splits.md#nested-splits).

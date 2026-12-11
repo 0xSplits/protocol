@@ -1,0 +1,16 @@
+{
+  "chainId": 480,
+  "name": "World Chain",
+  "testnet": false,
+  "contracts": {
+    "SplitsWarehouse": { "address": "0x8fb66F38cF86A3d5e8768f8F1754A24A6c661Fb8", "deployBlock": 9116639 },
+    "PullSplitFactoryV2.1": { "address": "0x5cbA88D55Cec83caD5A105Ad40C8c9aF20bE21d1", "deployBlock": 9116813 },
+    "PushSplitFactoryV2.1": { "address": "0xDc6259E13ec0621e6F19026b2e49D846525548Ed", "deployBlock": 9116813 },
+    "PullSplitImplV2.1": { "address": "0xF9C25250523Df26343222fC46de932355B850c97", "deployBlock": 9116813 },
+    "PushSplitImplV2.1": { "address": "0x3f81D81e0884abD8Cc4583a704a9397972623214", "deployBlock": 9116813 },
+    "PullSplitFactoryV2.2": { "address": "0x6B9118074aB15142d7524E8c4ea8f62A3Bdb98f1", "deployBlock": 16296967 },
+    "PushSplitFactoryV2.2": { "address": "0x8E8eB0cC6AE34A38B67D5Cf91ACa38f60bc3Ecf4", "deployBlock": 16296969 },
+    "PullSplitImplV2.2": { "address": "0x98254AeDb6B2c30b70483064367f0BA24ca86244", "deployBlock": 16296967 },
+    "PushSplitImplV2.2": { "address": "0x1e2086A7e84a32482ac03000D56925F607CCB708", "deployBlock": 16296969 }
+  }
+}

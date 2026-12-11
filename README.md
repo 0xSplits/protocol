@@ -1,3 +1,66 @@
 # Splits Protocol
 
-Work in progress.
+Open source, onchain payment contracts: splits, waterfalls, swappers, vesting and more, deployed on many EVM chains.
+
+> [!IMPORTANT]
+> **Splits no longer runs the protocol Explorer or the protocol data API.** The contracts are not affected: they are onchain and keep working exactly as before, with or without Splits. Your funds are where they were.
+>
+> This repo is how you keep using the protocol from here: contract addresses, reference docs, and step-by-step guides that you or an AI agent can follow with your own RPC endpoint.
+
+## Start here
+
+**Using an AI agent?** Give it this repo and your address, and ask it what you want done:
+
+> Read https://github.com/0xSplits/protocol, starting with AGENTS.md. My address is 0x… on Base. Find the splits I receive from and tell me what's waiting to be distributed.
+
+**Doing it yourself?** Start with the [guides](guides/README.md):
+
+| I want to | Guide |
+|---|---|
+| Find the splits (and other contracts) I receive from | [Find your contracts](guides/find-your-contracts.md) |
+| See a split's recipients and balances | [Read a split](guides/splits.md#read-a-split) |
+| Distribute a split's balance | [Distribute](guides/splits.md#distribute) |
+| Withdraw what I've earned | [Withdraw](guides/withdraw.md) |
+| Create or update a split | [Create a split](guides/splits.md#create-a-split) |
+| Use a waterfall, swapper, vesting module or pass-through wallet | [Waterfall](guides/waterfall.md), [Swapper](guides/swapper.md), [Vesting](guides/vesting.md), [Pass-through wallet](guides/pass-through-wallet.md) |
+
+Every contract address, per chain: [deployments](deployments/README.md). How each contract works: [docs](docs/README.md).
+
+## What changed
+
+| | Before | Now |
+|---|---|---|
+| Contracts | Onchain | Unchanged, still onchain |
+| Explorer app | Hosted by Splits | Shut down. Use the guides here. |
+| Data API (`api.splits.org/graphql`) and SDK data methods | Hosted by Splits | Shut down. Read state from the chain with your own RPC. |
+| Protocol docs site | splits.org/protocol/docs | [`docs/`](docs/README.md) in this repo |
+| Support | Splits team | None. The code and these docs are provided as-is. |
+
+## Contracts
+
+| Contract | What it does | Source | Docs |
+|---|---|---|---|
+| Split (v2) | Splits incoming funds among recipients by percentage. Push splits pay recipients directly; pull splits credit them in the Warehouse to withdraw later. | [splits-contracts-monorepo](https://github.com/0xSplits/splits-contracts-monorepo/tree/main/packages/splits-v2) | [split-v2](docs/split-v2.md), [warehouse](docs/warehouse.md) |
+| Split (v1) | The original split, managed by a single `SplitMain` contract per chain. | [splits-contracts](https://github.com/0xSplits/splits-contracts) | [split-v1](docs/split-v1.md) |
+| Waterfall | Pays recipients in order: the first tranche fills before the next one gets anything. | [splits-waterfall](https://github.com/0xSplits/splits-waterfall) | [waterfall](docs/waterfall.md) |
+| Swapper | Converts the tokens it receives into one output token, using an oracle price. | [splits-swapper](https://github.com/0xSplits/splits-swapper) | [swapper](docs/swapper.md) |
+| Vesting | Releases funds to a beneficiary linearly over a set period. | [splits-vesting](https://github.com/0xSplits/splits-vesting) | [vesting](docs/vesting.md) |
+| Pass-through wallet | An owned wallet that forwards what it receives to another address, and can be paused. | [splits-pass-through-wallet](https://github.com/0xSplits/splits-pass-through-wallet) | [pass-through-wallet](docs/pass-through-wallet.md) |
+| Liquid split | A v1 split whose recipients are the holders of an NFT. | [splits-liquid](https://github.com/0xSplits/splits-liquid) | [liquid-split](docs/liquid-split.md) |
+| Diversifier | A template that combines a pass-through wallet, swappers and a split. | [splits-diversifier](https://github.com/0xSplits/splits-diversifier) | [diversifier](docs/diversifier.md) |
+| Recoup | A template that combines a waterfall with v1 splits. | [splits-recoup](https://github.com/0xSplits/splits-recoup) | [recoup](docs/recoup.md) |
+| Oracle | Price oracles used by swappers. | [splits-oracle](https://github.com/0xSplits/splits-oracle) | [oracle](docs/oracle.md) |
+
+Shared libraries live in [splits-utils](https://github.com/0xSplits/splits-utils). Audit reports are in each contract repo.
+
+## Other repositories
+
+| Repo | Status |
+|---|---|
+| [splits-sdk](https://github.com/0xSplits/splits-sdk) | JS/TS SDK and React hooks. No longer maintained. Methods that send transactions or read directly from the chain still work. Methods that used the data API (`DataClient`, such as `getSplitMetadata` and `getUserEarnings`, and any call that looked up a split's recipients through it) no longer do. |
+| [splits-lite](https://github.com/0xSplits/splits-lite) | A minimal web app for creating v2 splits and viewing and distributing splits, which reads from the chain directly. You can run it yourself with your own RPC key. |
+| [splits-subgraph](https://github.com/0xSplits/splits-subgraph) | The original subgraphs. Archived. |
+
+## Security
+
+See the [security policy](https://github.com/0xSplits/splits-contracts-monorepo/blob/main/SECURITY.md) for how to report a vulnerability.
