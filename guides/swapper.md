@@ -1,6 +1,6 @@
 # Swapper
 
-A swapper holds the tokens it receives until someone trades with it. It never swaps on its own. A trader calls `flash`: the swapper sends them tokens, and in the same transaction they must pay the beneficiary the oracle's price for those tokens, scaled by the swapper's offer factor, in the output token. If they don't pay enough, the whole transaction reverts. See [docs/swapper.md](../docs/swapper.md) and [docs/oracle.md](../docs/oracle.md) for how it works.
+A swapper holds the tokens it receives until someone trades with it. It never swaps on its own. A trader calls `flash`: the swapper sends them tokens, and in the same transaction they must pay the beneficiary the oracle's price for those tokens, scaled by the swapper's offer factor, in the output token. If they don't pay enough, the whole transaction reverts. See [docs/swapper.md](../docs/swapper.md) and [docs/oracle.md](../docs/oracle.md) for how it works. If you just want incoming tokens converted without depending on traders, a Splits [automation account](../README.md#an-easier-option-splits-treasury) does it for you.
 
 A swapper uses `0x0000000000000000000000000000000000000000` for native ETH, not the `0xEeee…` address that v2 splits use. If the swapper has an owner, the owner has full control of it, including its funds.
 

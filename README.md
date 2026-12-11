@@ -26,6 +26,13 @@ Open source, onchain payment contracts: splits, waterfalls, swappers, vesting an
 
 Every contract address, per chain: [deployments](deployments/README.md). How each contract works: [docs](docs/README.md).
 
+## An easier option: Splits Treasury
+
+The guides here use the contracts directly, so you bring your own RPC endpoint and wallet. If you'd rather not, [Splits Treasury](https://splits.org/treasury/) is Splits' current product: self-custodied smart accounts for people and AI agents.
+
+- **If your agent needs to hold funds or act onchain for you.** An agent can start right away with the [Splits CLI or MCP](https://splits.org/docs/introduction/agents) and [create a workspace itself](https://splits.org/docs/workspaces#from-an-agent), with your email as the recovery signer, or one you approve in the browser. It can then propose and sign transactions, including [custom transactions](https://splits.org/docs/transactions/custom) that create or distribute a split on any [network Splits supports](https://splits.org/docs/introduction/networks-and-assets).
+- **If you just want incoming funds handled automatically.** An [automation account](https://splits.org/docs/accounts#automation-accounts) converts what it receives into one token, splits it by percentage, or forwards it, with no Splits fees. It covers what most people used a swapper or a simple split for, and nobody has to trade against it or call distribute.
+
 ## What changed
 
 | | Before | Now |
