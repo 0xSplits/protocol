@@ -67,10 +67,10 @@ There are three versions of the v2 push and pull factories. All three use the sa
 | Split emits `SplitUpdated` when created | No (read the factory's `SplitCreated`) | Yes | Yes |
 | `updateBlockNumber()` on the split | Not present | Present | Present |
 | Pull split `depositToWarehouse` | Not pausable | Pausable | Pausable |
-| Pull split with mainnet USDT | Can't distribute | Can't distribute | Works |
+| Pull split, first distribution of mainnet USDT | Reverts (owner can approve first) | Needs ~4.3M gas | Works |
 | `eip712Domain()` name, version | `splitWallet`, `2` | `splitWallet`, `2.1` | `PullSplit` or `PushSplit`, `2.2` |
 
-The USDT problem: a pull split approves the Warehouse the first time it deposits a token. In v2.0 and v2.1 that path fails for tokens like mainnet USDT, whose `approve` returns nothing and whose failed `transferFrom` uses up all gas. v2.2 checks the allowance before depositing. Push splits are not affected. An owned v2.0 or v2.1 pull split can work around it by approving the Warehouse for the token through `execCalls`, then distributing.
+The USDT problem: a pull split approves the Warehouse the first time it deposits a token. v2.0 and v2.1 first try the deposit, and approve only if it fails. For mainnet USDT the failed deposit uses up the gas it was given, because USDT's `transferFrom` fails with an `assert`. v2.1 then has only the remaining 1/64 of the gas to approve and retry, so it needs a gas limit of about 4.3 million for the first USDT distribution. v2.0 also calls `approve` expecting a return value, which USDT doesn't give, so it reverts at any gas limit for USDT and any other token whose `approve` returns nothing. v2.2 checks the allowance first. Push splits are not affected, and once the approval is in place later distributions cost normal gas. An owned v2.0 or v2.1 pull split can approve the Warehouse for the token through `execCalls`, then distribute; see [splits.md](../guides/splits.md#usdt-in-older-pull-splits).
 
 To tell which version a split is, call `eip712Domain()` on it, or `FACTORY()` and compare with the factory addresses in [deployments](../deployments/README.md).
 

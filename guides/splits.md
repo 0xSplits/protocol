@@ -27,11 +27,50 @@ jq -r --arg f "$FACTORY" '.contracts | to_entries[] | select((.value.address|asc
 
 `cast call $SPLIT "eip712Domain()(bytes1,string,string,uint256,address,bytes32,uint256[])"` is a second check. Its name and version are `splitWallet` `2` (v2.0), `splitWallet` `2.1` (v2.1), or `PullSplit`/`PushSplit` `2.2` (v2.2).
 
-If neither matches, the address is not a split on this chain. It may be another Splits contract; see [find-your-contracts.md](find-your-contracts.md).
+If neither matches, the address is not a split on this chain. It may be another Splits contract; see [find-your-contracts.md](find-your-contracts.md). If you can't tell what it is, stop and report it as unknown. Don't call distribute on a guess.
 
 ## Read a split
 
-A split stores only a hash of its recipients, allocations and distributor fee. The values themselves are in event logs (v2, and v1 on most chains) or in the calldata of the transaction that set them (v1 on Ethereum mainnet). Every recipe below ends by hashing what it found and comparing with the hash onchain. If they match, you have the current recipients; distribute and update calls need them exactly.
+A split stores only a hash of its recipients, allocations and distributor fee. The values themselves are in event logs (v2, and v1 on most chains) or in the calldata of the transaction that set them (v1 on Ethereum mainnet). Every recipe below ends by hashing what it found and comparing with the hash onchain. If they match, you have the current recipients, in the exact order distribute and update calls need.
+
+Try the sources in this order and stop at the first that matches the hash:
+
+1. [The indexer snapshot](#from-the-snapshot), if the chain is in it. One download, no RPC scan.
+2. The split's own logs: [v2](#v2), or [v1 on most chains](#v1-on-every-chain-except-ethereum-mainnet). Each looks up only this split's events.
+3. [v1 on Ethereum mainnet](#v1-on-ethereum-mainnet): the input or trace of the transaction that last set the split. `scripts/find-contracts.mjs` uses the same method.
+
+If nothing matches, stop and tell the user. Don't distribute with recipients you couldn't match.
+
+### From the snapshot
+
+Download `split-recipients.csv.gz` and `splits.csv.gz` from the [snapshot release](snapshot.md#download), then, in the folder you downloaded them to:
+
+```sh
+CHAIN_ID=$(cast chain-id --rpc-url $RPC_URL)
+S=$(echo $SPLIT | tr 'A-F' 'a-f')
+ROWS=$(gzip -dc split-recipients.csv.gz | awk -F, -v c=$CHAIN_ID -v s=$S '$1 == c && $3 == s' | sort -t, -k5,5n)
+RECIPIENTS="[$(echo "$ROWS" | cut -d, -f6 | paste -sd, -)]"
+ALLOCATIONS="[$(echo "$ROWS" | cut -d, -f7 | paste -sd, -)]"
+TOTAL=$(echo "$ROWS" | head -1 | cut -d, -f8)
+FEE=$(gzip -dc splits.csv.gz | awk -F, -v c=$CHAIN_ID -v s=$S '$1 == c && $3 == s { print $9 }')
+```
+
+The rows are sorted by `idx`, the onchain order. Then check the hash:
+
+```sh
+# v1
+ACCOUNTS=$RECIPIENTS
+cast keccak $(cast abi-encode --packed "f(address[],uint32[],uint32)" "$ACCOUNTS" "$ALLOCATIONS" $FEE)
+cast call $SPLIT_MAIN "getHash(address)(bytes32)" $SPLIT --rpc-url $RPC_URL      # must equal the line above
+
+# v2
+T="(address[],uint256[],uint256,uint16)"
+SPLIT_STRUCT="($RECIPIENTS,$ALLOCATIONS,$TOTAL,$FEE)"
+cast keccak $(cast abi-encode "f($T)" "$SPLIT_STRUCT")
+cast call $SPLIT "splitHash()(bytes32)" --rpc-url $RPC_URL                       # must equal the line above
+```
+
+If the hashes differ, the split changed after the snapshot: use its logs instead.
 
 ### v2
 
@@ -175,11 +214,18 @@ The first number is the balance in the split's own wallet, the second its balanc
 
 ### Which tokens?
 
-Nothing onchain lists the ERC20s a split holds. Run [the `Transfer` scan](README.md#which-erc20s-does-an-address-hold) with `ADDR=$SPLIT`, and `CREATED_BY` set to `SplitMain` for a v1 split or to the factory's key from [Which version is it?](#which-version-is-it) for a v2 split. Check the tokens you care about with the balance calls above. Funds credited to the split by another split don't appear here: for v2, scan the Warehouse instead (see [withdraw.md](withdraw.md#which-tokens), with the split's address in place of `$ME`); for v1, see the `DistributeERC20` approach in the same section.
+Nothing onchain lists the ERC20s a split holds. Run [the `Transfer` scan](README.md#which-erc20s-does-an-address-hold) with `ADDR=$SPLIT`, and `CREATED_BY` set to `SplitMain` for a v1 split or to the factory's key from [Which version is it?](#which-version-is-it) for a v2 split. Check the tokens you care about with the balance calls above. Funds credited to the split by another split don't appear here: for v2, scan the Warehouse instead (see [withdraw.md](withdraw.md#which-tokens), with `ACCOUNT=$SPLIT`); for v1, see the `DistributeERC20` approach in the same section.
 
 ## Distribute
 
 Anyone can distribute any split; the funds always go to the recipients. The split's distributor fee, if any, goes to the address you pass as the distributor, so pass your own. Simulate with `cast call --from $ME`, then send the same arguments with `cast send`.
+
+Before you send, check:
+
+1. **You know the version** ([Which version is it?](#which-version-is-it)).
+2. **The recipients match the onchain hash** ([Read a split](#read-a-split)). Pass them exactly as read, in the same order.
+3. **A v2 split isn't paused**, or the sender is its owner: `cast call $SPLIT "paused()(bool)"`. A paused split can only be distributed by its owner. If that isn't the user, stop and say so.
+4. **The token isn't stuck by the [USDT problem](#usdt-in-older-pull-splits)**, for a v2.0 or v2.1 pull split.
 
 ### v2
 
@@ -195,9 +241,24 @@ cast send $SPLIT "distribute($T,address,address)" "$SPLIT_STRUCT" $TOKEN $ME --r
 - **Distributor fee:** on a pull split it is credited to the distributor in the Warehouse; on a push split it is sent.
 - **Reverts with `0x9e87fac8` (`Paused()`):** the owner has paused the split. Only the owner can distribute it.
 - **Reverts with `InvalidSplit()`:** the struct doesn't match `splitHash`. Read it again.
-- **Mainnet USDT and other tokens whose `approve` returns nothing:** v2.0 and v2.1 pull splits can't distribute them. See [the docs](../docs/README.md#v20-v21-v22).
 
 To distribute a fixed amount rather than the whole balance, use the five-argument `distribute`; see [docs/split-v2.md](../docs/split-v2.md#split-functions).
+
+#### USDT in older pull splits
+
+The first time a v2.0 or v2.1 pull split distributes an ERC20, it approves the Warehouse. That step breaks for mainnet USDT and other tokens whose `approve` returns nothing; [the docs](../docs/README.md#v20-v21-v22) explain why. Push splits and v2.2 are not affected, and nor is any token the split has distributed before.
+
+- **v2.1** works with a high gas limit, because the failed first attempt burns most of the gas it gets. For USDT on Ethereum the first distribution needs about 4.3 million gas, which `cast send` estimates on its own; later ones cost the usual ~100,000. Show the user the gas cost before they send.
+- **v2.0** reverts at any gas limit. If the split has an owner, the owner approves the Warehouse from the split, and the distribution then works for anyone:
+
+  ```sh
+  WAREHOUSE=$(jq -r '.contracts.SplitsWarehouse.address' $DEPLOYMENTS)
+  CALLS="[($TOKEN,0,$(cast calldata 'approve(address,uint256)' $WAREHOUSE $(cast max-uint)))]"
+  cast call $SPLIT "execCalls((address,uint256,bytes)[])" "$CALLS" --from $OWNER --rpc-url $RPC_URL    # simulate
+  cast send $SPLIT "execCalls((address,uint256,bytes)[])" "$CALLS" --rpc-url $RPC_URL --account owner-wallet
+  ```
+
+  With no owner, nobody can distribute that token from the split. Report it; don't retry.
 
 ### v1
 
@@ -216,6 +277,37 @@ cast send $SPLIT_MAIN "distributeERC20(address,address,address[],uint32[],uint32
 By hand, the arrays look like `"[0xAAAA…,0xBBBB…]" "[500000,500000]"`, in the same order as the split.
 
 The shares, and the distributor fee, are credited inside `SplitMain`. Recipients then [withdraw](withdraw.md). A revert with selector `0xdd5ff457` (`InvalidSplit__InvalidHash`) means the accounts, allocations or fee don't match the split.
+
+### Liquid split
+
+A [liquid split](../docs/liquid-split.md) pays the current holders of its ERC-1155 token through a v1 split it controls (`payoutSplit()`). Distribute it with the liquid split's own `distributeFunds`, which sets that split's recipients to the holders you pass and distributes in one step. Don't distribute `payoutSplit` directly through `SplitMain`: that pays the holders as of the last distribution, and leaves the funds held by the liquid split itself behind.
+
+`distributeFunds` needs every current holder, sorted ascending. Build the list from the token's transfer events and keep the addresses that still hold some:
+
+```sh
+export LS=0x...    # the liquid split's address
+FROM=$(jq -r '.contracts.LiquidSplitFactory.deployBlock' $DEPLOYMENTS)
+HOLDERS=$( { cast logs --json --address $LS --from-block $FROM "TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 amount)" --rpc-url $RPC_URL
+             cast logs --json --address $LS --from-block $FROM "TransferBatch(address indexed operator, address indexed from, address indexed to, uint256[] ids, uint256[] amounts)" --rpc-url $RPC_URL
+           } | jq -r '.[].topics[3]' | sort -u |
+  while read -r T; do
+    A=$(cast parse-bytes32-address $T | tr 'A-F' 'a-f')
+    B=$(cast call $LS "balanceOf(address,uint256)(uint256)" $A 0 --rpc-url $RPC_URL | cut -d' ' -f1)
+    [ "$B" != 0 ] && echo "$A $B"
+  done | LC_ALL=C sort)
+echo "$HOLDERS"
+echo "$HOLDERS" | awk '{ s += $2 } END { print "total", s }'    # must be 1000, the full supply
+ACCOUNTS="[$(echo "$HOLDERS" | cut -d' ' -f1 | paste -sd, -)]"
+```
+
+If the total isn't 1000, a holder is missing: stop. Liquid splits not made by `LiquidSplitFactory` can have other functions and supply; read their source first. Then distribute, with `0x0000000000000000000000000000000000000000` for ETH or an ERC20's address:
+
+```sh
+cast call $LS "distributeFunds(address,address[],address)" $TOKEN "$ACCOUNTS" $ME --from $ME --rpc-url $RPC_URL    # simulate
+cast send $LS "distributeFunds(address,address[],address)" $TOKEN "$ACCOUNTS" $ME --rpc-url $RPC_URL --account my-wallet
+```
+
+The holders' shares are credited in `SplitMain`, like any v1 split; they then [withdraw](withdraw.md). While one address holds all 1,000 tokens, a liquid split can't distribute, because `SplitMain` needs at least two recipients.
 
 ### Nested splits
 
