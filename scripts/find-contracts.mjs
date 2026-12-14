@@ -1,15 +1,31 @@
 #!/usr/bin/env node
-// find-contracts.mjs: list every Splits contract an address is involved in on one chain.
+// find-contracts.mjs: list every Splits contract an address is involved in.
 //
 // Usage:
+//   node scripts/find-contracts.mjs --snapshot --address $ME [options]
 //   RPC_URL=https://... node scripts/find-contracts.mjs --address $ME [options]
+//
+// Two modes:
+//   --snapshot   Look the address up in the indexer snapshot (guides/snapshot.md): every chain the hosted
+//                indexer covered, as of a fixed block per chain, with no RPC. Fast, but the rows are
+//                candidates to verify: anything that changed after the snapshot is missing.
+//   (default)    Scan one chain through an RPC for the current state (guides/find-your-contracts.md).
 //
 // The RPC URL comes from the RPC_URL environment variable, so an API key in it stays out of your
 // shell history and the process list. --rpc <url> also works and wins over RPC_URL.
 //
 // Options:
-//   --rpc <url>              RPC endpoint, if RPC_URL isn't set. It must serve logs back to the oldest deploy block.
 //   --address <0x...>        The address to search for (required).
+//   --format json|csv        Output format on stdout. Default: json.
+//
+// Snapshot mode:
+//   --snapshot [file|url]    Search contracts-by-address.csv.gz from the snapshot release. With no value it
+//                            downloads it from GitHub (about 34 MB). With a local file or directory, it reads
+//                            that, and manifest.json from the same directory.
+//   --chain-id <id>          Only rows on this chain.
+//
+// Live scan (RPC):
+//   --rpc <url>              RPC endpoint, if RPC_URL isn't set. It must serve logs back to the oldest deploy block.
 //   --chain-id <id>          Expected chain id. Checked against the RPC. Default: whatever the RPC reports.
 //   --deployments <file>     Deployments file. Default: ../deployments/<chainId>.json next to this script.
 //                            Scans SplitMain, the v2 split factories, and the waterfall, swapper, pass-through
@@ -20,7 +36,6 @@
 //                            which needs an archive node.
 //   --depth <n>              Nested search depth. 0 = only contracts that name the address directly.
 //                            1 (default) = also contracts that pay into those contracts, and so on.
-//   --format json|csv        Output format on stdout. Default: json.
 //   --to-block <n>           Scan events up to this block instead of the latest. Current state (owner,
 //                            beneficiary, pass-through, controller, liquid split balances) is still read at
 //                            the latest block.
@@ -34,12 +49,15 @@
 // Progress goes to stderr, results to stdout:
 //   RPC_URL=https://... node scripts/find-contracts.mjs --address $ME > my-contracts.json
 //
-// Everything here reads public chain data through your RPC. It sends no transactions.
-// Network access: it only contacts the RPC URL you give it, and never prints that URL.
+// Everything here reads public data. It sends no transactions.
+// Network access: a live scan only contacts the RPC URL you give it, and never prints that URL.
+// --snapshot with no file only downloads the snapshot release from github.com.
 
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, statSync, createReadStream } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Readable, pipeline } from 'node:stream'
+import { createGunzip } from 'node:zlib'
 
 // ---------------------------------------------------------------------------
 // keccak-256 (Ethereum's, not NIST SHA3), for event topics, selectors and
@@ -205,7 +223,8 @@ const SEL = {
   owner: selectorOf('owner()'),
   beneficiary: selectorOf('beneficiary()'),
   passThrough: selectorOf('passThrough()'),
-  balanceOf1155: selectorOf('balanceOf(address,uint256)'),
+  balanceOfBatch: selectorOf('balanceOfBatch(address[],uint256[])'),
+  payoutSplit: selectorOf('payoutSplit()'),
 }
 
 // argument layouts after the selector, and where split/accounts/allocations/fee sit
@@ -233,8 +252,16 @@ const baseName = (key) => {
   return SCANNED.includes(b) ? b : null
 }
 
-// Roles through which money reaches an address. Only these are followed for nested contracts.
-const PAYEE_ROLES = new Set(['recipient', 'tranche-recipient', 'non-waterfall-recipient', 'beneficiary', 'pass-through'])
+// Roles through which money reaches an address. Only these are followed for nested contracts;
+// owner and controller are not.
+const PAYEE_ROLES = new Set(['recipient', 'tranche-recipient', 'non-waterfall-recipient', 'beneficiary', 'pass-through', 'holder'])
+
+// A liquid split's token: id 0, 1,000 units in all (LS1155CloneImpl's TOTAL_SUPPLY).
+const LIQUID_SUPPLY = 1000
+
+const SNAPSHOT_TAG = 'snapshot-2026-12-11'
+const SNAPSHOT_URL = `https://github.com/0xSplits/protocol/releases/download/${SNAPSHOT_TAG}/`
+const SNAPSHOT_FILE = 'contracts-by-address.csv.gz'
 
 // ---------------------------------------------------------------------------
 // CLI
@@ -265,13 +292,18 @@ function parseArgs(argv) {
     else if (a === '--max-range') o.maxRange = int(1)
     else if (a === '--batch') o.batch = int(1)
     else if (a === '--no-trace') o.trace = false
+    // the file or URL is optional, so a following flag is not taken as its value
+    else if (a === '--snapshot') o.snapshot = i + 1 < argv.length && !argv[i + 1].startsWith('--') ? argv[++i] : true
     else if (a === '-h' || a === '--help') {
       process.stdout.write(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\nimport ')[0])
       process.exit(0)
     } else die(`unknown argument ${a.startsWith('-') ? a.split('=')[0] : '(a value with no flag before it; not shown in case it is a URL)'}`)
   }
+  if (!/^0x[0-9a-f]{40}$/.test(o.address || '')) die('--address must be a 0x-prefixed 20-byte address')
+  if (!['json', 'csv'].includes(o.format)) die('--format must be json or csv')
+  if (o.snapshot) return o // no RPC in snapshot mode
   o.rpc = o.rpc || process.env.RPC_URL
-  if (!o.rpc) die('set RPC_URL or pass --rpc <url>')
+  if (!o.rpc) die('set RPC_URL or pass --rpc <url>, or use --snapshot to search the indexer snapshot without an RPC')
   // The RPC URL often contains an API key, so error messages never repeat it.
   let url
   try {
@@ -286,8 +318,6 @@ function parseArgs(argv) {
     url.username = url.password = ''
     o.rpc = url.href
   }
-  if (!/^0x[0-9a-f]{40}$/.test(o.address || '')) die('--address must be a 0x-prefixed 20-byte address')
-  if (!['json', 'csv'].includes(o.format)) die('--format must be json or csv')
   return o
 }
 
@@ -478,6 +508,33 @@ const byPosition = (a, b) => {
 const call = (to, data, block = 'latest') => ['eth_call', [{ to, data }, block]]
 const resultAddr = (r) => (r && r.result && r.result.length >= 66 ? '0x' + r.result.slice(-40).toLowerCase() : null)
 
+// Why a read failed, or null if it returned at least `minLength` hex characters (66: one word).
+function readError(r, minLength = 66) {
+  if (r.error) return redact(r.error.code !== undefined ? `${r.error.code}: ${r.error.message}` : r.error.message)
+  if (!r.result || r.result.length < minLength) return `no data returned (${r.result ?? 'null'})`
+  return null
+}
+
+// Count reads against the scanned contract `key`, and record each failed one as a warning, so a read
+// that failed is reported as "not checked" rather than taken as "no match". `items[i]` names the
+// contract and call behind `results[i]`. Returns whether each read succeeded.
+function checkReads(ctx, key, items, results, minLength) {
+  const cov = ctx.coverage.get(key)
+  return results.map((r, i) => {
+    const error = readError(r, minLength)
+    cov.reads++
+    if (!error) return true
+    cov.failedReads++
+    ctx.warnings.push({ ...items[i], warning: 'read failed, so this contract was not checked', error })
+    return false
+  })
+}
+
+const csvCell = (v) => {
+  const s = Array.isArray(v) ? v.join(' ') : String(v ?? '')
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
 // ---------------------------------------------------------------------------
 // Contract addresses and deploy blocks
 // ---------------------------------------------------------------------------
@@ -502,10 +559,12 @@ async function findDeployBlock(address, latest) {
   return hi
 }
 
+const deploymentsFile = (chainId) => join(dirname(fileURLToPath(import.meta.url)), '..', 'deployments', `${chainId}.json`)
+
+// Returns null when there is no deployments file for the chain and no --contract flags.
 async function loadContracts(opts, chainId, latest) {
   const contracts = {}
-  const scriptDir = dirname(fileURLToPath(import.meta.url))
-  const file = opts.deployments || join(scriptDir, '..', 'deployments', `${chainId}.json`)
+  const file = opts.deployments || deploymentsFile(chainId)
   if (existsSync(file)) {
     const json = JSON.parse(readFileSync(file, 'utf8'))
     if (json.chainId !== undefined && Number(json.chainId) !== chainId)
@@ -515,6 +574,8 @@ async function loadContracts(opts, chainId, latest) {
     log(`Loaded ${Object.keys(contracts).length} contracts from ${file}`)
   } else if (opts.deployments) {
     die(`${file} not found`)
+  } else if (!opts.contracts.length) {
+    return null
   } else {
     log(`No deployments file at ${file}; using --contract flags only`)
   }
@@ -563,7 +624,7 @@ function v1Edges(split, accounts, allocations, type) {
 }
 
 // SplitMain v1 on chains whose events carry the recipients.
-async function scanSplitMain(c, to, target, ctx) {
+async function scanSplitMain(c, key, to, target, ctx) {
   const edges = []
   const logs = await getLogs(
     { address: c.address, topics: [[T.v1CreateFull, T.v1UpdateFull, T.v1CreateBare, T.v1UpdateBare]] },
@@ -585,7 +646,7 @@ async function scanSplitMain(c, to, target, ctx) {
 
   if (bare > 0) {
     // Ethereum mainnet: recover the arguments from transaction input.
-    edges.push(...(await recoverBareSplits(c, latest, ctx)))
+    edges.push(...(await recoverBareSplits(c, key, latest, ctx)))
   } else {
     for (const [split, l] of latest) {
       const create = l.topics[0] === T.v1CreateFull
@@ -605,6 +666,7 @@ async function scanSplitMain(c, to, target, ctx) {
   for (const [split, ctrl] of createdController) if (ctrl === target) candidates.add(split)
   const list = [...candidates]
   const res = await rpcMany(list.map((s) => call(c.address, SEL.getController + pad32(s).slice(2))), 'getController')
+  checkReads(ctx, key, list.map((s) => ({ contract: s, type: 'splitV1', call: `${key}.getController(split)` })), res)
   list.forEach((s, i) => {
     if (resultAddr(res[i]) === target) edges.push({ contract: s, type: 'splitV1', role: 'controller', account: target })
   })
@@ -665,15 +727,17 @@ function collectTraceCalls(frame, splitMain, out) {
   for (const c of frame.calls || []) collectTraceCalls(c, splitMain, out)
 }
 
-async function recoverBareSplits(c, latest, ctx) {
+async function recoverBareSplits(c, key, latest, ctx) {
   log(`  This SplitMain's events don't include recipients (Ethereum mainnet). Recovering them from transaction input.`)
   const splits = [...latest.keys()]
   const txHashes = [...new Set(splits.map((s) => latest.get(s).transactionHash))]
   const txRes = await rpcMany(txHashes.map((h) => ['eth_getTransactionByHash', [h]]), 'eth_getTransactionByHash')
   const txs = new Map(txHashes.map((h, i) => [h, txRes[i].result]))
+  const txErrors = new Map(txHashes.map((h, i) => [h, readError(txRes[i], 2)]))
 
   const hashRes = await rpcMany(splits.map((s) => call(c.address, SEL.getHash + pad32(s).slice(2))), 'getHash')
   const onchainHash = new Map(splits.map((s, i) => [s, hashRes[i].result]))
+  const hashErrors = new Map(splits.map((s, i) => [s, readError(hashRes[i])]))
 
   const resolved = new Map()
   const unresolved = []
@@ -729,17 +793,21 @@ async function recoverBareSplits(c, latest, ctx) {
     }
     log(`  after traces: ${unresolved.length} unresolved`)
   }
+  // An unresolved split wasn't checked, so it counts as a failed read.
+  const cov = ctx.coverage.get(key)
+  cov.reads += splits.length
+  cov.failedReads += unresolved.length
   ctx.warnings.push(
-    ...unresolved.map((s) => ({
-      contract: s,
-      type: 'splitV1',
-      warning: 'recipients not recovered; check this split by hand',
-      tx: latest.get(s).transactionHash,
-    })),
+    ...unresolved.map((s) => {
+      const tx = latest.get(s).transactionHash
+      const error = txErrors.get(tx) ? `eth_getTransactionByHash: ${txErrors.get(tx)}` : hashErrors.get(s) ? `getHash: ${hashErrors.get(s)}` : undefined
+      return { contract: s, type: 'splitV1', warning: 'recipients not recovered; check this split by hand', tx, ...(error ? { error } : {}) }
+    }),
   )
 
   // Ethereum mainnet controllers: creation input isn't always the latest tx, so check every split.
   const ctrlRes = await rpcMany(splits.map((s) => call(c.address, SEL.getController + pad32(s).slice(2))), 'getController (all)')
+  checkReads(ctx, key, splits.map((s) => ({ contract: s, type: 'splitV1', call: `${key}.getController(split)` })), ctrlRes)
   const edges = []
   splits.forEach((s, i) => {
     const ctrl = resultAddr(ctrlRes[i])
@@ -749,22 +817,23 @@ async function recoverBareSplits(c, latest, ctx) {
   return edges
 }
 
-async function scanSplitsV2(factories, to, target) {
+async function scanSplitsV2(factories, to, target, ctx) {
   const edges = []
   const addrs = factories.map((f) => f.address)
   const from = Math.min(...factories.map((f) => f.deployBlock))
-  const label = new Map(factories.map((f) => [f.address, f.label]))
+  const factoryOf = new Map(factories.map((f) => [f.address, f]))
   const created = await getLogs(
     { address: addrs, topics: [[T.v2Created, T.v2CreatedSalt, T.v2CreatedNonce]] },
     from,
     to,
     'v2 SplitCreated',
   )
-  const splits = new Map() // split -> { type, latestLog, owner }
+  const splits = new Map() // split -> { type, key, latest, params, owner }
   for (const l of created) {
     const split = topicAddr(l.topics[1])
     const args = decodeHex([SPLIT_V2, 'address', 'address'], l.data)
-    splits.set(split, { type: label.get(l.address.toLowerCase()), latest: l, params: args[0], owner: args[1] })
+    const f = factoryOf.get(l.address.toLowerCase())
+    splits.set(split, { type: f.label, key: f.key, latest: l, params: args[0], owner: args[1] })
   }
   log(`  ${splits.size} v2 splits`)
 
@@ -791,6 +860,7 @@ async function scanSplitsV2(factories, to, target) {
   for (const [split, s] of splits) if (s.owner === target) candidates.add(split)
   const list = [...candidates]
   const res = await rpcMany(list.map((s) => call(s, SEL.owner)), 'owner()')
+  list.forEach((s, i) => checkReads(ctx, splits.get(s).key, [{ contract: s, type: splits.get(s).type, call: 'owner()' }], [res[i]]))
   list.forEach((s, i) => {
     if (resultAddr(res[i]) === target) edges.push({ contract: s, type: splits.get(s).type, role: 'owner', account: target })
   })
@@ -810,12 +880,13 @@ async function scanWaterfalls(c, to) {
 }
 
 // Swappers and pass-through wallets are mutable; read current owner/beneficiary/passThrough for every one.
-async function scanOwnedModules(c, to, topic, type, label, fns) {
+async function scanOwnedModules(c, key, to, topic, type, label, fns, ctx) {
   const logs = await getLogs({ address: c.address, topics: [topic] }, c.deployBlock, to, label)
   const list = [...new Set(logs.map((l) => topicAddr(l.topics[1])))]
   log(`  ${list.length} ${type} contracts; reading current state`)
   const calls = list.flatMap((a) => fns.map(([sel]) => call(a, sel)))
   const res = await rpcMany(calls, `${type} state`)
+  checkReads(ctx, key, list.flatMap((a) => fns.map(([, , name]) => ({ contract: a, type, call: name }))), res)
   const edges = []
   list.forEach((a, i) =>
     fns.forEach(([, role], j) => {
@@ -831,24 +902,210 @@ async function scanVesting(c, to) {
   return logs.map((l) => ({ contract: topicAddr(l.topics[1]), type: 'vesting', role: 'beneficiary', account: topicAddr(l.topics[2]) }))
 }
 
-async function scanLiquid(c, to, target) {
+// Liquid splits. Holders are read later, for each level of the nested search (liquidHolders), since
+// contracts found along the way can hold liquid split tokens too. Here: list them, and read the v1 split
+// each one controls (`payoutSplit`), whose recipients are the holders as of the last distribution.
+async function scanLiquid(c, key, to, ctx) {
   const logs = await getLogs({ address: c.address, topics: [T.liquidCreated] }, c.deployBlock, to, 'CreateLS1155Clone')
   const list = logs.map((l) => topicAddr(l.topics[1]))
-  const res = await rpcMany(list.map((ls) => call(ls, SEL.balanceOf1155 + pad32(target).slice(2) + '0'.repeat(64))), 'liquid split balances')
-  const edges = []
+  log(`  ${list.length} liquid splits`)
+  const res = await rpcMany(list.map((ls) => call(ls, SEL.payoutSplit)), 'payoutSplit()')
+  const ok = checkReads(ctx, key, list.map((ls) => ({ contract: ls, type: 'liquidSplit', call: 'payoutSplit()' })), res)
   list.forEach((ls, i) => {
-    const bal = res[i].result && res[i].result !== '0x' ? BigInt(res[i].result) : 0n
-    if (bal > 0n) edges.push({ contract: ls, type: 'liquidSplit', role: 'holder', account: target, balance: bal.toString() })
+    ctx.liquidSplits.push({ address: ls, key })
+    if (ok[i]) ctx.payoutSplits.set(resultAddr(res[i]), ls)
+  })
+  return []
+}
+
+// Holder edges for `accounts` in every liquid split: one balanceOfBatch call per liquid split and
+// chunk of accounts. share = balance / 1,000.
+async function liquidHolders(accounts, ctx) {
+  const CHUNK = 100
+  const jobs = []
+  for (const ls of ctx.liquidSplits)
+    for (let i = 0; i < accounts.length; i += CHUNK) jobs.push({ ls, accounts: accounts.slice(i, i + CHUNK) })
+  const word = (n) => n.toString(16).padStart(64, '0')
+  // balanceOfBatch(address[] owners, uint256[] ids), every id 0
+  const data = (accts) =>
+    SEL.balanceOfBatch +
+    word(64) +
+    word(64 + 32 * (accts.length + 1)) +
+    word(accts.length) +
+    accts.map((a) => pad32(a).slice(2)).join('') +
+    word(accts.length) +
+    word(0).repeat(accts.length)
+  const res = await rpcMany(jobs.map((j) => call(j.ls.address, data(j.accounts))), 'liquid split balances')
+  const edges = []
+  jobs.forEach((j, i) => {
+    const [ok] = checkReads(
+      ctx,
+      j.ls.key,
+      [{ contract: j.ls.address, type: 'liquidSplit', call: 'balanceOfBatch(accounts, 0)', accounts: j.accounts }],
+      [res[i]],
+      2 + 64 * (2 + j.accounts.length),
+    )
+    if (!ok) return
+    const balances = decodeHex(['uint[]'], res[i].result)[0]
+    j.accounts.forEach((a, k) => {
+      const bal = balances[k]
+      if (bal > 0n)
+        edges.push({ contract: j.ls.address, type: 'liquidSplit', role: 'holder', account: a, share: Number(bal) / LIQUID_SUPPLY, balance: bal.toString() })
+    })
   })
   return edges
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot mode: search the indexer snapshot's contracts-by-address.csv.gz,
+// on every chain it covers, with no RPC.
+// ---------------------------------------------------------------------------
+
+const isUrl = (s) => /^https?:\/\//i.test(s)
+
+// Where to read the CSV and manifest.json from: the release on GitHub, a URL, a file or a directory.
+function snapshotSources(src) {
+  if (src === true) return { csv: SNAPSHOT_URL + SNAPSHOT_FILE, manifest: SNAPSHOT_URL + 'manifest.json' }
+  if (isUrl(src)) return { csv: src, manifest: new URL('manifest.json', src).href }
+  if (!existsSync(src)) die(`--snapshot ${src}: no such file or directory`)
+  const csv = statSync(src).isDirectory() ? join(src, SNAPSHOT_FILE) : src
+  if (!existsSync(csv)) die(`${csv} not found`)
+  return { csv, manifest: join(dirname(csv), 'manifest.json') }
+}
+
+async function download(loc) {
+  let res
+  try {
+    res = await fetch(loc)
+  } catch (e) {
+    throw new Error(`downloading ${loc} failed: ${e.cause?.message || e.message}`)
+  }
+  if (!res.ok) throw new Error(`downloading ${loc} failed: HTTP ${res.status}`)
+  return res
+}
+
+async function openSource(loc) {
+  if (!isUrl(loc)) return createReadStream(loc)
+  try {
+    return Readable.fromWeb((await download(loc)).body)
+  } catch (e) {
+    die(`${e.message}. Download the release files another way (see guides/snapshot.md) and pass --snapshot <file>.`)
+  }
+}
+
+async function readManifest(loc, warnings) {
+  try {
+    return isUrl(loc) ? await (await download(loc)).json() : JSON.parse(readFileSync(loc, 'utf8'))
+  } catch (e) {
+    warnings.push({ warning: `could not read ${loc} (${e.message}), so snapshotBlock is missing; check indexed_through_block in the release's manifest.json` })
+    return null
+  }
+}
+
+async function snapshotMode(opts) {
+  const target = opts.address
+  const src = snapshotSources(opts.snapshot)
+  const warnings = []
+  const manifest = await readManifest(src.manifest, warnings)
+  const chainInfo = new Map((manifest?.chains || []).map((c) => [Number(c.chain_id), c]))
+  log(`Searching ${src.csv} for ${target}${opts.chainId ? ` on chain ${opts.chainId}` : ''}`)
+
+  const results = []
+  let header = null
+  const onLine = (line) => {
+    if (!header) return void (header = line.split(','))
+    if (!line.includes(target)) return
+    const row = Object.fromEntries(line.split(',').map((v, i) => [header[i], v]))
+    const chainId = Number(row.chain_id)
+    if (opts.chainId && chainId !== opts.chainId) return
+    const match = row.address === target ? (row.contract === target ? 'address,contract' : 'address') : row.contract === target ? 'contract' : null
+    if (!match) return // the address is only in `extra`, e.g. a liquid split's split=
+    results.push({
+      chainId,
+      chain: row.chain,
+      contract: row.contract,
+      type: row.type,
+      role: row.role,
+      account: row.address,
+      ...(row.share !== '' ? { share: Number(row.share) } : {}),
+      ...(row.extra ? { extra: row.extra } : {}),
+      match,
+      snapshotBlock: chainInfo.get(chainId)?.indexed_through_block ?? null,
+    })
+  }
+
+  // Stream and gunzip without holding the whole file. pipeline() passes a read error or a truncated
+  // download on to `gunzip`, so the loop below throws instead of stopping early.
+  const gunzip = createGunzip()
+  pipeline(await openSource(src.csv), gunzip, () => {})
+  gunzip.setEncoding('utf8')
+  let rest = ''
+  try {
+    for await (const chunk of gunzip) {
+      const lines = (rest + chunk).split('\n')
+      rest = lines.pop()
+      for (const l of lines) onLine(l.replace(/\r$/, ''))
+    }
+  } catch (e) {
+    die(`reading ${src.csv} failed: ${e.message}. Is it a complete ${SNAPSHOT_FILE}? Download it again and check SHA256SUMS.`)
+  }
+  if (rest) onLine(rest)
+  if (!header) throw new Error(`${src.csv} is empty`)
+
+  const byChain = new Map()
+  for (const r of results) byChain.set(r.chainId, (byChain.get(r.chainId) || 0) + 1)
+  const chains = [...byChain].map(([chainId, rows]) => ({
+    chainId,
+    name: chainInfo.get(chainId)?.name ?? null,
+    snapshotBlock: chainInfo.get(chainId)?.indexed_through_block ?? null,
+    rows,
+    // whether the live scan can check this chain (Blast and Holesky can't: they have shut down)
+    liveScan: existsSync(deploymentsFile(chainId)),
+  }))
+  const note =
+    'Candidates from the indexer snapshot, as of each chain\'s snapshotBlock. Verify each one on the chain before you rely on it, ' +
+    'and run the live scan (without --snapshot) on each chain with liveScan true to catch changes since then. ' +
+    'The snapshot is not exhaustive: it misses contracts the indexer never tracked, and manifest.json lists known gaps.'
+  const asContract = results.filter((r) => r.match !== 'address').length
+  log(`Found ${results.length} rows on ${chains.length} chains (${results.length - asContract} name the address, ${asContract} are the address's own contract).`)
+  log(note)
+
+  if (opts.format === 'csv') {
+    const cols = ['chainId', 'chain', 'contract', 'type', 'role', 'account', 'share', 'extra', 'match', 'snapshotBlock']
+    const lines = [cols.join(',')]
+    for (const r of results) lines.push(cols.map((c) => csvCell(r[c])).join(','))
+    lines.push(`# note,${csvCell(note)}`)
+    for (const w of warnings) lines.push(`# warning,${csvCell(w.warning)}`)
+    process.stdout.write(lines.join('\n') + '\n')
+  } else {
+    const out = { source: 'snapshot', snapshot: SNAPSHOT_TAG, address: target, note, chains, results, warnings }
+    process.stdout.write(JSON.stringify(out, null, 2) + '\n')
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
+function writeScan(opts, out) {
+  if (opts.format === 'csv') {
+    const cols = ['chainId', 'contract', 'type', 'role', 'account', 'share', 'tranche', 'balance', 'depth', 'via', 'payoutSplitOf']
+    const lines = [cols.join(',')]
+    for (const r of out.results) lines.push(cols.map((c) => csvCell(c === 'via' ? (r.via || []).join(' > ') : r[c])).join(','))
+    for (const w of out.warnings)
+      lines.push(['# warning', w.contract, w.type, w.call, w.warning, w.error, w.tx].map(csvCell).join(','))
+    for (const c of out.coverage)
+      lines.push(['# coverage', c.contract, c.address, c.fromBlock, c.toBlock, `${c.reads - c.failedReads}/${c.reads} reads ok`, c.complete].map(csvCell).join(','))
+    lines.push(`# complete,${out.complete}`)
+    process.stdout.write(lines.join('\n') + '\n')
+  } else {
+    process.stdout.write(JSON.stringify(out, null, 2) + '\n')
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
+  if (opts.snapshot) return snapshotMode(opts)
   RPC_URL = opts.rpc
   RPC_HEADERS = opts.rpcHeaders || {}
   BATCH = opts.batch
@@ -860,55 +1117,69 @@ async function main() {
   const latest = opts.toBlock ?? parseInt(await rpc('eth_blockNumber', []), 16)
   log(`Chain ${chainId}, scanning to block ${latest}, address ${opts.address}`)
 
-  const contracts = await loadContracts(opts, chainId, latest)
   const target = opts.address
-  const ctx = { trace: opts.trace, warnings: [], v1Controllers: new Map() }
+  const contracts = await loadContracts(opts, chainId, latest)
+  if (!contracts) {
+    const warning =
+      `chain ${chainId} is not supported: there is no deployments/${chainId}.json, so this script doesn't know its Splits contracts. ` +
+      `Search the indexer snapshot instead (--snapshot; see guides/snapshot.md), or pass the contracts with --contract.`
+    log(warning)
+    writeScan(opts, { chainId, address: target, toBlock: latest, supported: false, complete: false, scanned: [], coverage: [], results: [], warnings: [{ warning }] })
+    return
+  }
+  const supported = !!opts.deployments || existsSync(deploymentsFile(chainId))
+  const ctx = { trace: opts.trace, warnings: [], v1Controllers: new Map(), coverage: new Map(), liquidSplits: [], payoutSplits: new Map() }
+  if (!supported)
+    ctx.warnings.push({ warning: `no deployments/${chainId}.json: only the contracts passed with --contract were scanned` })
   const jobs = []
   const scanned = []
-
   // Every deployment of a contract kind, including secondary ones such as `PassThroughWalletFactoryAlt`.
   const all = (base) => Object.entries(contracts).filter(([k]) => baseName(k) === base)
+  const scan = (key, c) => {
+    scanned.push(key)
+    ctx.coverage.set(key, { contract: key, address: c.address, fromBlock: c.deployBlock, toBlock: latest, reads: 0, failedReads: 0 })
+  }
 
   for (const [key, c] of all('SplitMain')) {
-    scanned.push(key)
-    jobs.push(scanSplitMain(c, latest, target, ctx))
+    scan(key, c)
+    jobs.push(scanSplitMain(c, key, latest, target, ctx))
   }
   const factories = Object.entries(V2_FACTORY_LABELS).flatMap(([base, label]) =>
     all(base).map(([key, c]) => ({ ...c, key, label })),
   )
   if (factories.length) {
-    scanned.push(...factories.map((f) => f.key))
-    jobs.push(scanSplitsV2(factories, latest, target))
+    for (const f of factories) scan(f.key, f)
+    jobs.push(scanSplitsV2(factories, latest, target, ctx))
   }
   for (const [key, c] of all('WaterfallModuleFactory')) {
-    scanned.push(key)
+    scan(key, c)
     jobs.push(scanWaterfalls(c, latest))
   }
   for (const [key, c] of all('SwapperFactory')) {
-    scanned.push(key)
+    scan(key, c)
     jobs.push(
-      scanOwnedModules(c, latest, T.swapperCreated, 'swapper', `CreateSwapper (${key})`, [
-        [SEL.beneficiary, 'beneficiary'],
-        [SEL.owner, 'owner'],
-      ]),
+      scanOwnedModules(c, key, latest, T.swapperCreated, 'swapper', `CreateSwapper (${key})`, [
+        [SEL.beneficiary, 'beneficiary', 'beneficiary()'],
+        [SEL.owner, 'owner', 'owner()'],
+      ], ctx),
     )
   }
   for (const [key, c] of all('PassThroughWalletFactory')) {
-    scanned.push(key)
+    scan(key, c)
     jobs.push(
-      scanOwnedModules(c, latest, T.ptwCreated, 'passThroughWallet', `CreatePassThroughWallet (${key})`, [
-        [SEL.passThrough, 'pass-through'],
-        [SEL.owner, 'owner'],
-      ]),
+      scanOwnedModules(c, key, latest, T.ptwCreated, 'passThroughWallet', `CreatePassThroughWallet (${key})`, [
+        [SEL.passThrough, 'pass-through', 'passThrough()'],
+        [SEL.owner, 'owner', 'owner()'],
+      ], ctx),
     )
   }
   for (const [key, c] of all('VestingModuleFactory')) {
-    scanned.push(key)
+    scan(key, c)
     jobs.push(scanVesting(c, latest))
   }
   for (const [key, c] of all('LiquidSplitFactory')) {
-    scanned.push(key)
-    jobs.push(scanLiquid(c, latest, target))
+    scan(key, c)
+    jobs.push(scanLiquid(c, key, latest, ctx))
   }
   if (!jobs.length) die('no Splits contracts to scan; pass --deployments or --contract')
 
@@ -917,16 +1188,28 @@ async function main() {
   for (const [s, ctrl] of ctx.v1Controllers)
     if (ctrl === target && !edges.some((e) => e.contract === s && e.role === 'controller'))
       edges.push({ contract: s, type: 'splitV1', role: 'controller', account: target })
+  // A liquid split's v1 split lists the holders as of the liquid split's last distribution, not now.
+  for (const e of edges)
+    if (e.role === 'recipient' && ctx.payoutSplits.has(e.contract)) {
+      e.payoutSplitOf = ctx.payoutSplits.get(e.contract)
+      e.note = 'recipients as of the liquid split\'s last distribution, not current shares; current holders are its token holders'
+    }
 
   // Direct matches, then contracts that pay into a found contract (up to --depth levels).
   const results = []
   const seen = new Map() // key -> result, to merge an account listed more than once in one split
+  const balancesRead = new Set()
   let frontier = new Map([[target, null]]) // account -> via chain
   for (let depth = 0; depth <= opts.depth && frontier.size; depth++) {
+    // Liquid split holders: any account at this level can hold liquid split tokens.
+    const fresh = [...frontier.keys()].filter((a) => !balancesRead.has(a))
+    fresh.forEach((a) => balancesRead.add(a))
+    if (ctx.liquidSplits.length && fresh.length) edges.push(...(await liquidHolders(fresh, ctx)))
     const next = new Map()
     for (const e of edges) {
       if (!frontier.has(e.account)) continue
       if (depth > 0 && !PAYEE_ROLES.has(e.role)) continue
+      if (depth > 0 && e.payoutSplitOf) continue // stale; the holder edges carry the current state
       // Each waterfall tranche is its own result; a split recipient listed twice gets one result with the summed share.
       const key = `${e.contract}|${e.role}|${e.account}|${e.tranche ?? ''}`
       const prev = seen.get(key)
@@ -939,27 +1222,20 @@ async function main() {
       const result = { chainId, ...e, depth, ...(via ? { via } : {}) }
       seen.set(key, result)
       results.push(result)
-      if (PAYEE_ROLES.has(e.role) && e.contract !== target && !next.has(e.contract) && !frontier.has(e.contract))
+      if (PAYEE_ROLES.has(e.role) && !e.payoutSplitOf && e.contract !== target && !next.has(e.contract) && !frontier.has(e.contract))
         next.set(e.contract, via || [])
     }
     frontier = next
   }
 
+  const coverage = [...ctx.coverage.values()].map((c) => ({ ...c, complete: c.failedReads === 0 }))
+  const complete = supported && coverage.every((c) => c.complete)
   const secs = ((Date.now() - started) / 1000).toFixed(1)
   log(`Found ${results.length} roles in ${new Set(results.map((r) => r.contract)).size} contracts. ${requestCount} HTTP requests, ${secs}s.`)
-  if (ctx.warnings.length) log(`${ctx.warnings.length} warnings (see "warnings" in the JSON output)`)
+  if (ctx.warnings.length) log(`${ctx.warnings.length} warnings (see "warnings" in the output)`)
+  if (!complete) log('Incomplete: some contracts were not checked (see "warnings" and "coverage"). A missing contract may be one of them.')
 
-  if (opts.format === 'csv') {
-    const cols = ['chainId', 'contract', 'type', 'role', 'account', 'share', 'tranche', 'balance', 'depth', 'via']
-    const lines = [cols.join(',')]
-    for (const r of results) lines.push(cols.map((c) => (c === 'via' ? (r.via || []).join(' > ') : r[c] ?? '')).join(','))
-    for (const w of ctx.warnings) lines.push(`# warning,${w.contract},${w.type},${w.warning},${w.tx}`)
-    process.stdout.write(lines.join('\n') + '\n')
-  } else {
-    process.stdout.write(
-      JSON.stringify({ chainId, address: target, toBlock: latest, scanned, results, warnings: ctx.warnings }, null, 2) + '\n',
-    )
-  }
+  writeScan(opts, { chainId, address: target, toBlock: latest, supported, complete, scanned, coverage, results, warnings: ctx.warnings })
 }
 
 main().catch((e) => {

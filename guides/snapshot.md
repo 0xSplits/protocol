@@ -1,6 +1,6 @@
 # Indexer snapshot
 
-Before the hosted Splits indexer was shut down, its last state was exported to CSV files. They list every Splits contract it tracked and who is in each one, on every chain it covered. Use them to find your contracts quickly, or as a backup if a chain's RPC is no longer available. [`scripts/find-contracts.mjs`](../scripts/find-contracts.mjs) gives the current state ([find-your-contracts.md](find-your-contracts.md)).
+Before the hosted Splits indexer was shut down, its last state was exported to CSV files. They list every Splits contract it tracked and who is in each one, on every chain it covered. Look here first: it's the quickest way to find your contracts, and the only record for chains that have shut down. Then verify what you find, and catch what changed since, with the live scan in [`scripts/find-contracts.mjs`](../scripts/find-contracts.mjs) ([find-your-contracts.md](find-your-contracts.md)).
 
 ## Download
 
@@ -25,17 +25,25 @@ The assets are:
 | `manifest.json` | Export time, chains, `indexed_through_block` per chain, row counts, a description of every column, and known gaps (two Ethereum waterfalls are partly missing). |
 | `SHA256SUMS` | Checksums: `shasum -a 256 -c --ignore-missing SHA256SUMS`. |
 
-Chains: Ethereum (1), Optimism (10), BNB Smart Chain (56), Gnosis (100), Polygon (137), Base (8453), Holesky (17000), Arbitrum One (42161), Blast (81457), Base Sepolia (84532), Zora (7777777), Sepolia (11155111), Optimism Sepolia (11155420) and Zora Sepolia (999999999). Blast and Holesky have shut down and have no file in [`deployments/`](../deployments/README.md), so the script can't scan them: the snapshot is the only record of their contracts. Ethereum v1 splits are included with their recipients, which are not in event logs (see [find-your-contracts.md](find-your-contracts.md#ethereum-mainnet-v1-splits)).
+Chains: Ethereum (1), Optimism (10), BNB Smart Chain (56), Gnosis (100), Polygon (137), Base (8453), Holesky (17000), Arbitrum One (42161), Blast (81457), Base Sepolia (84532), Zora (7777777), Sepolia (11155111), Optimism Sepolia (11155420) and Zora Sepolia (999999999). Blast and Holesky have shut down and have no file in [`deployments/`](../deployments/README.md), so the live scan can't check them: the snapshot is the only record of their contracts. Ethereum v1 splits are included with their recipients, which are not in event logs (see [find-your-contracts.md](find-your-contracts.md#ethereum-mainnet-v1-splits)).
 
 All files are gzipped CSV with a header row. Addresses are lowercase. Each file holds current state only: one row per live contract, recipient or holder, with no history and no balances or earnings.
 
 ## Find your rows
 
 ```sh
+node scripts/find-contracts.mjs --snapshot --address $ME
+```
+
+Run from the repo root with Node.js 18 or newer. This downloads `contracts-by-address.csv.gz` and `manifest.json` and prints, as JSON, every row where `$ME` is the `address` or the `contract`, on every chain, with that chain's `indexed_through_block`. Pass `--snapshot contracts-by-address.csv.gz` to use a copy you already downloaded. [find-your-contracts.md](find-your-contracts.md#start-with-the-snapshot) describes the output.
+
+Without the script:
+
+```sh
 zgrep -i $ME contracts-by-address.csv.gz
 ```
 
-This also matches rows where `$ME` is the contract itself. To match only the `address` column, use [DuckDB](https://duckdb.org):
+This also matches rows where `$ME` is the contract itself, or appears in `extra`. To match only the `address` column, use [DuckDB](https://duckdb.org):
 
 ```sh
 duckdb -c "select chain_id, chain, contract, type, role, share from 'contracts-by-address.csv.gz' where address = lower('$ME') order by chain_id"
@@ -67,4 +75,4 @@ v1 allocations, and every split's `distributor_fee`, are out of 1,000,000. For v
 
 `manifest.json` gives each chain an `indexed_through_block`: the last block in which the indexer recorded a change on that chain. The snapshot covers each chain at least through that block.
 
-Anything that changed after that block is missing: new contracts, updated recipients, new owners or beneficiaries, transferred liquid split tokens. Before you rely on a row, check it against the chain. For example, a v2 split's `splitHash()` should match the hash of its recipients from the snapshot (see [split-v2.md](../docs/split-v2.md)). For the current state, run the script.
+Anything that changed after that block is missing: new contracts, updated recipients, new owners or beneficiaries, transferred liquid split tokens. The snapshot also isn't exhaustive: it leaves out contracts the indexer never tracked, and `manifest.json` lists known gaps. Before you rely on a row, check it against the chain. For example, a v2 split's `splitHash()` should match the hash of its recipients from the snapshot (see [split-v2.md](../docs/split-v2.md)). For the current state, run the live scan on each chain that has a file in [`deployments/`](../deployments/README.md).
