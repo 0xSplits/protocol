@@ -63,4 +63,4 @@ These come on top of [Before every transaction](guides/README.md#before-every-tr
 ## Good habits
 
 - **Report what you found and how.** Say which chain, which block range, and any range you could not scan, so the user knows if a result might be incomplete.
-- **Distributing is permissionless.** Anyone can trigger it, and the funds go to the recipients, apart from any distributor fee the split sets, which goes to whoever distributes. The user doesn't need to be a recipient to distribute, but they pay the gas. [withdraw.md](guides/withdraw.md) covers who can withdraw for whom.
+- **Distributing is permissionless, and nothing does it automatically** ([splits.md](guides/splits.md#distribute)). Anyone can trigger it, and the funds go to the recipients, apart from any distributor fee the split sets, which goes to whoever distributes. The user doesn't need to be a recipient to distribute, but they pay the gas. [withdraw.md](guides/withdraw.md) covers who can withdraw for whom.
