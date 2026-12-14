@@ -717,11 +717,13 @@ async function scanSplitMain(c, key, to, target, ctx) {
   )
   const candidates = new Set(ctl.map((l) => topicAddr(l.topics[1])))
   for (const [split, ctrl] of createdController) if (ctrl === target) candidates.add(split)
+  if (latest.has(target)) candidates.add(target) // the address is itself a v1 split: report its controller
   const list = [...candidates]
   const res = await rpcMany(list.map((s) => call(c.address, SEL.getController + pad32(s).slice(2))), 'getController')
   checkReads(ctx, key, list.map((s) => ({ contract: s, type: 'splitV1', call: `${key}.getController(split)` })), res)
   list.forEach((s, i) => {
-    if (resultAddr(res[i]) === target) edges.push({ contract: s, type: 'splitV1', role: 'controller', account: target })
+    const ctrl = resultAddr(res[i])
+    if (ctrl === target || (s === target && ctrl && ctrl !== '0x0000000000000000000000000000000000000000')) edges.push({ contract: s, type: 'splitV1', role: 'controller', account: ctrl })
   })
   return edges
 }
@@ -911,11 +913,13 @@ async function scanSplitsV2(factories, to, target, ctx) {
   const owned = await getLogs({ topics: [T.ownershipTransferred, null, pad32(target)] }, from, to, 'OwnershipTransferred to address')
   const candidates = new Set(owned.map((l) => l.address.toLowerCase()).filter((a) => splits.has(a)))
   for (const [split, s] of splits) if (s.owner === target) candidates.add(split)
+  if (splits.has(target)) candidates.add(target) // the address is itself a v2 split: report its owner
   const list = [...candidates]
   const res = await rpcMany(list.map((s) => call(s, SEL.owner)), 'owner()')
   list.forEach((s, i) => checkReads(ctx, splits.get(s).key, [{ contract: s, type: splits.get(s).type, call: 'owner()' }], [res[i]]))
   list.forEach((s, i) => {
-    if (resultAddr(res[i]) === target) edges.push({ contract: s, type: splits.get(s).type, role: 'owner', account: target })
+    const owner = resultAddr(res[i])
+    if (owner === target || (s === target && owner && owner !== '0x0000000000000000000000000000000000000000')) edges.push({ contract: s, type: splits.get(s).type, role: 'owner', account: owner })
   })
   return edges
 }
@@ -990,9 +994,10 @@ async function scanLiquid(c, key, to, head, ctx) {
 
 // Holder edges for `accounts`: the current balance of each account that ever received a liquid
 // split's token. share = balance / 1,000.
-async function liquidHolders(accounts, ctx) {
+async function liquidHolders(accounts, ctx, only) {
   const pairs = []
-  for (const ls of ctx.liquidSplits) for (const a of accounts) if (ls.holders.has(a)) pairs.push({ ls, account: a })
+  for (const ls of ctx.liquidSplits)
+    if (!only || ls.address === only) for (const a of accounts) if (ls.holders.has(a)) pairs.push({ ls, account: a })
   if (!pairs.length) return []
   const res = await rpcMany(
     pairs.map((p) => call(p.ls.address, SEL.balanceOf1155 + pad32(p.account).slice(2) + '0'.repeat(64))),
@@ -1159,13 +1164,14 @@ async function snapshotMode(opts) {
 
 function writeScan(opts, out) {
   if (opts.format === 'csv') {
-    const cols = ['chainId', 'contract', 'type', 'role', 'account', 'share', 'tranche', 'balance', 'depth', 'via', 'payoutSplitOf']
+    const cols = ['chainId', 'contract', 'type', 'role', 'account', 'share', 'tranche', 'balance', 'depth', 'via', 'payoutSplitOf', 'match']
     const lines = [cols.join(',')]
     for (const r of out.results) lines.push(cols.map((c) => csvCell(c === 'via' ? (r.via || []).join(' > ') : r[c])).join(','))
     for (const w of out.warnings)
       lines.push(['# warning', w.contract, w.type, w.call, w.warning, w.error, w.tx].map(csvCell).join(','))
     for (const c of out.coverage)
       lines.push(['# coverage', c.contract, c.address, c.fromBlock, c.toBlock, `${c.reads - c.failedReads}/${c.reads} reads ok`, c.complete, c.error].map(csvCell).join(','))
+    if (out.contractType) lines.push(`# contractType,${out.contractType}`)
     if (out.truncatedAtDepth) lines.push(`# truncatedAtDepth,${out.truncatedAtDepth.depth},${out.truncatedAtDepth.contracts}`)
     lines.push(`# complete,${out.complete}`)
     process.stdout.write(lines.join('\n') + '\n')
@@ -1276,14 +1282,34 @@ async function main() {
   const edges = (await Promise.all(jobs)).flat()
   // Ethereum mainnet v1: controllers were read for every split
   for (const [s, ctrl] of ctx.v1Controllers)
-    if (ctrl === target && !edges.some((e) => e.contract === s && e.role === 'controller'))
-      edges.push({ contract: s, type: 'splitV1', role: 'controller', account: target })
+    if ((ctrl === target || s === target) && !edges.some((e) => e.contract === s && e.role === 'controller'))
+      edges.push({ contract: s, type: 'splitV1', role: 'controller', account: ctrl })
   // A liquid split's v1 split lists the holders as of the liquid split's last distribution, not now.
   for (const e of edges)
     if (e.role === 'recipient' && ctx.payoutSplits.has(e.contract)) {
       e.payoutSplitOf = ctx.payoutSplits.get(e.contract)
       e.note = 'recipients as of the liquid split\'s last distribution, not current shares; current holders are its token holders'
     }
+
+  // The address may be a contract the scan found. Report its own rows (its type and who has which role
+  // in it) apart from the roles the address has in other contracts, as snapshot mode does.
+  const ownLs = ctx.liquidSplits.find((ls) => ls.address === target)
+  if (ownLs) edges.push(...(await guard([ownLs.key], liquidHolders([...ownLs.holders], ctx, target))))
+  const own = []
+  const ownSeen = new Map()
+  for (const e of edges) {
+    if (e.contract !== target) continue
+    const key = `${e.role}|${e.account}|${e.tranche ?? ''}`
+    const prev = ownSeen.get(key)
+    if (prev) {
+      if (typeof prev.share === 'number' && typeof e.share === 'number') prev.share = Number((prev.share + e.share).toFixed(12))
+      continue
+    }
+    const row = { chainId, ...e, match: 'contract' }
+    ownSeen.set(key, row)
+    own.push(row)
+  }
+  const contractType = ownLs ? 'liquidSplit' : (own[0]?.type ?? null)
 
   // Direct matches, then contracts that pay into a found contract (up to --depth levels).
   const results = []
@@ -1310,7 +1336,7 @@ async function main() {
         continue
       }
       const via = depth === 0 ? undefined : [...(frontier.get(e.account) || []), e.account]
-      const result = { chainId, ...e, depth, ...(via ? { via } : {}) }
+      const result = { chainId, ...e, match: 'address', depth, ...(via ? { via } : {}) }
       seen.set(key, result)
       results.push(result)
       if (!PAYEE_ROLES.has(e.role) || e.payoutSplitOf) continue
@@ -1332,11 +1358,12 @@ async function main() {
   const coverage = [...ctx.coverage.values()].map((c) => ({ ...c, complete: c.failedReads === 0 && !c.error }))
   const complete = supported && coverage.every((c) => c.complete)
   const secs = ((Date.now() - started) / 1000).toFixed(1)
+  if (contractType) log(`${target} is itself a ${contractType} with ${own.length} roles (rows with "match": "contract").`)
   log(`Found ${results.length} roles in ${new Set(results.map((r) => r.contract)).size} contracts. ${requestCount} HTTP requests (${ctx.holderReads} liquid split balance reads), ${secs}s.`)
   if (ctx.warnings.length) log(`${ctx.warnings.length} warnings (see "warnings" in the output)`)
   if (!complete) log('Incomplete: some contracts were not checked (see "warnings" and "coverage"). A missing contract may be one of them.')
 
-  writeScan(opts, { chainId, address: target, toBlock: latest, supported, complete, truncatedAtDepth, scanned, coverage, results, warnings: ctx.warnings })
+  writeScan(opts, { chainId, address: target, toBlock: latest, supported, complete, truncatedAtDepth, contractType, scanned, coverage, results: [...own, ...results], warnings: ctx.warnings })
 }
 
 main().catch((e) => {

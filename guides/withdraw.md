@@ -102,17 +102,25 @@ The steps above miss a token that was credited by a split the account has since 
 ```sh
 FROM=$(jq -r '.contracts.SplitMain.deployBlock' $DEPLOYMENTS)
 TO=$(cast block-number --rpc-url $RPC_URL)
-getlogs $FROM $TO --address $SPLIT_MAIN \
-  "DistributeERC20(address indexed split, address indexed token, uint256 amount, address indexed distributorAddress)" |
-  jq -r '.topics[2]' | sort -u |
-while read -r T; do
-  TOKEN=$(cast parse-bytes32-address $T)
-  BAL=$(cast call $SPLIT_MAIN "getERC20Balance(address,address)(uint256)" $ACCOUNT $TOKEN --rpc-url $RPC_URL | cut -d' ' -f1)
-  case $BAL in ''|0|1) ;; *) echo "$TOKEN $BAL" ;; esac
-done
+if LOGS=$(getlogs $FROM $TO --address $SPLIT_MAIN \
+    "DistributeERC20(address indexed split, address indexed token, uint256 amount, address indexed distributorAddress)"); then
+  echo "$LOGS" | jq -r '.topics[2]' | sort -u |
+  while read -r T; do
+    [ -n "$T" ] || continue
+    TOKEN=$(cast parse-bytes32-address $T)
+    if OUT=$(cast call $SPLIT_MAIN "getERC20Balance(address,address)(uint256)" $ACCOUNT $TOKEN --rpc-url $RPC_URL); then
+      BAL=${OUT%% *}
+      case $BAL in 0|1) ;; *) echo "$TOKEN $BAL" ;; esac
+    else
+      echo "UNCHECKED $TOKEN: balance read failed"
+    fi
+  done
+else
+  echo "UNCHECKED: some DistributeERC20 logs couldn't be read (blocks above), so the token list is incomplete"
+fi
 ```
 
-It prints only tokens with something to withdraw. It is slower than the other steps, so try those first. On Ethereum mainnet it reads about 14,000 logs (10 MB of JSON) and checks about 340 tokens, one `eth_call` each: under 3 minutes on Alchemy with `STEP=2000000`. On smaller chains it takes seconds. Expect spam tokens in the output; [check each token](README.md#before-every-transaction) before withdrawing it.
+It prints the tokens with something to withdraw, and an `UNCHECKED` line for each token whose balance it couldn't read, or for the whole list if a block range couldn't be read. Any `UNCHECKED` line means the answer isn't complete: report it, and rerun or try another RPC. Don't tell the user there's nothing to withdraw while anything is unchecked. It is slower than the other steps, so try those first. On Ethereum mainnet it reads about 14,000 logs (10 MB of JSON) and checks about 340 tokens, one `eth_call` each: under 3 minutes on Alchemy with `STEP=2000000`. On smaller chains it takes seconds. Expect spam tokens in the output; [check each token](README.md#before-every-transaction) before withdrawing it.
 
 ## Withdraw
 

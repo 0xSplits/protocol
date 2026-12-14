@@ -58,9 +58,9 @@ Run it from the repo root with Node.js 18 or newer, with `RPC_URL` exported as i
     "…"
   ],
   "results": [
-    { "chainId": 8453, "contract": "0x…a", "type": "splitV1", "role": "recipient", "account": "0x…me", "share": 0.3, "depth": 0 },
-    { "chainId": 8453, "contract": "0x…b", "type": "splitV2.2-push", "role": "recipient", "account": "0x…me", "share": 0.0025, "depth": 0 },
-    { "chainId": 8453, "contract": "0x…c", "type": "splitV2.2-push", "role": "recipient", "account": "0x…b", "share": 0.028561, "depth": 1, "via": ["0x…b"] }
+    { "chainId": 8453, "contract": "0x…a", "type": "splitV1", "role": "recipient", "account": "0x…me", "share": 0.3, "match": "address", "depth": 0 },
+    { "chainId": 8453, "contract": "0x…b", "type": "splitV2.2-push", "role": "recipient", "account": "0x…me", "share": 0.0025, "match": "address", "depth": 0 },
+    { "chainId": 8453, "contract": "0x…c", "type": "splitV2.2-push", "role": "recipient", "account": "0x…b", "share": 0.028561, "match": "address", "depth": 1, "via": ["0x…b"] }
   ],
   "warnings": []
 }
@@ -87,6 +87,14 @@ jq -r '.results[] | select(.role == "recipient" and .depth == 0 and .payoutSplit
 | `liquidSplit` | `holder` | You hold the liquid split's ERC1155 token. `balance` is how many of its 1,000 units, and `share` is `balance / 1000`. |
 
 A liquid split pays its holders through a v1 split it controls. That split's `recipient` results carry `payoutSplitOf` (the liquid split) and a `note`: they list the holders as of the liquid split's last distribution, so don't read their `share` as current. The current holders and shares are the liquid split's `holder` results. The nested search doesn't follow these rows, but it does follow the payout split itself: money sent straight to it reaches the current holders at the next distribution, so a split that pays a payout split shows up like one that pays the liquid split.
+
+### A contract's own rows
+
+If the address you search is itself a contract the scan found (a split, waterfall, swapper, pass-through wallet, vesting module or liquid split from the factories in `deployments/`), the output also has `contractType`, and its own rows come first in `results` with `"match": "contract"` and no `depth`: who has which role in it now, such as a split's recipients and owner or controller, a swapper's beneficiary and owner, or a liquid split's current holders. Rows with `"match": "address"` are the roles the address has in other contracts, as above. Use this to find out what a contract is before acting on it. `contractType` is `null` when the address isn't a contract the scan found; that alone doesn't make it a wallet, since the scan doesn't see contracts deployed outside the factories.
+
+```sh
+jq '{contractType, own: [.results[] | select(.match == "contract") | {role, account, share}]}' my-contracts.json
+```
 
 Every result is the current state: a split you were removed from is not listed, and owners, controllers, beneficiaries and pass-through addresses are read from the contract now, not from history.
 
@@ -126,7 +134,7 @@ On an RPC that accepts large `eth_getLogs` ranges, a scan is roughly a hundred t
 
 ### What it doesn't find
 
-- **Contracts not made by the factories in `deployments/`.** A split, swapper or liquid split deployed some other way doesn't appear in factory events. For example, some liquid splits were deployed directly rather than through `LiquidSplitFactory`.
+- **Contracts not made by the factories in `deployments/`.** A split, swapper or liquid split deployed some other way doesn't appear in factory events. For example, some liquid splits were deployed directly rather than through `LiquidSplitFactory`: the snapshot lists them, and [splits.md](splits.md#liquid-splits-not-made-by-the-factory) covers them.
 - **Diversifiers and recoups as such.** A diversifier is a pass-through wallet that forwards to a split of swappers, and a recoup is a waterfall in front of splits. The script finds those parts: the diversifier's owner shows up as the pass-through wallet's owner, and a recoup shows up as a waterfall and its splits.
 - **Pending control transfers.** A v1 split whose controller has started to hand control to you (`InitiateControlTransfer`) isn't yours until you call `acceptControl`, so it isn't listed.
 
@@ -146,26 +154,31 @@ On Ethereum, pass-through wallets were created by two factories, `PassThroughWal
 
 ### Scan logs in chunks
 
-`cast logs` makes one `eth_getLogs` call, so a scan from a deploy block to today usually fails. This function splits the range, halves the chunk when the RPC returns an error, and prints one log per line:
+`cast logs` makes one `eth_getLogs` call, so a scan from a deploy block to today usually fails. This function splits the range, halves the chunk when the RPC returns an error, and prints one log per line once every block has been read:
 
 ```sh
 # getlogs FROM TO <cast logs arguments...>
 getlogs() {
-  local from=$1 to=$2 step=${STEP:-100000} end out; shift 2
+  local from=$1 to=$2 step=${STEP:-100000} end out tmp; shift 2
+  tmp=$(mktemp) || return 1
   while [ "$from" -le "$to" ]; do
     end=$(( from + step - 1 )); [ "$end" -gt "$to" ] && end=$to
-    if out=$(cast logs --from-block "$from" --to-block "$end" "$@" --json --rpc-url "$RPC_URL" 2>/dev/null); then
-      printf '%s' "$out" | jq -c '.[]'
+    if out=$(cast logs --from-block "$from" --to-block "$end" "$@" --json --rpc-url "$RPC_URL" 2>/dev/null) &&
+       printf '%s' "$out" | jq -c '.[]' >> "$tmp"; then
       echo "  $end / $to" >&2
       from=$(( end + 1 ))
     elif [ "$step" -gt 1 ]; then
       step=$(( step / 2 ))
     else
-      echo "eth_getLogs keeps failing at block $from" >&2; return 1
+      echo "getlogs: UNCHECKED blocks $from-$to: eth_getLogs keeps failing at block $from, so no logs were printed" >&2
+      rm -f "$tmp"; return 1
     fi
   done
+  cat "$tmp"; rm -f "$tmp"
 }
 ```
+
+If a range keeps failing, `getlogs` prints no logs at all, names the unread blocks on stderr and returns 1. Its output is then unchecked, not empty: a pipe such as `getlogs ... | jq ...` hides the exit status, so capture the output first (`if LOGS=$(getlogs ...); then ...`) and report the failure, as the recipes below do. Never read an empty result after a failure as "no logs".
 
 `STEP` sets the starting chunk. Use your provider's documented limit if you know it. Unlike the script, this function never grows the chunk again, so a large `STEP` that fails once stays halved.
 
