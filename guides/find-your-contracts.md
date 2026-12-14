@@ -10,17 +10,20 @@ Nothing onchain lists the Splits contracts that pay an address. Split recipients
 node scripts/find-contracts.mjs --snapshot --address $ME > snapshot-candidates.json
 ```
 
-This downloads `contracts-by-address.csv.gz` (about 34 MB) from the [snapshot release](snapshot.md) and searches it on every chain the old indexer covered, in a few seconds, with no RPC. If you already have the file, pass it instead: `--snapshot path/to/contracts-by-address.csv.gz`, or the directory it's in. The script reads `manifest.json` from the same place.
+This downloads `contracts-by-address.csv.gz` (about 34 MB) from the [snapshot release](snapshot.md) and searches it on every chain the old indexer covered, in a few seconds, with no RPC. If you already have the file, pass it instead: `--snapshot` takes a file (`path/to/contracts-by-address.csv.gz`), the directory it's in, or a URL. The script reads `manifest.json` from the same place.
 
 ```json
 {
   "source": "snapshot",
-  "snapshot": "snapshot-2026-12-11",
+  "file": "https://github.com/0xSplits/protocol/releases/download/snapshot-2026-12-11/contracts-by-address.csv.gz",
+  "exportedAt": "2026-12-11T21:36:43Z",
   "address": "0x…me",
   "note": "Candidates from the indexer snapshot, …",
   "chains": [
-    { "chainId": 8453, "name": "Base", "snapshotBlock": 69164774, "rows": 2, "liveScan": true },
-    { "chainId": 81457, "name": "Blast", "snapshotBlock": 39794730, "rows": 1, "liveScan": false }
+    { "chainId": 8453, "name": "Base", "inSnapshot": true, "snapshotBlock": 69164774, "rows": 2, "liveScan": true },
+    { "chainId": 42220, "name": "Celo", "inSnapshot": false, "snapshotBlock": null, "rows": 0, "liveScan": true },
+    { "chainId": 81457, "name": "Blast", "inSnapshot": true, "snapshotBlock": 39794730, "rows": 1, "liveScan": false },
+    "…"
   ],
   "results": [
     { "chainId": 8453, "chain": "base", "contract": "0x…a", "type": "splitV2.2-push", "role": "recipient", "account": "0x…me", "share": 0.25, "extra": "idx=1;allocation=250000;total=1000000", "match": "address", "snapshotBlock": 69164774 },
@@ -30,9 +33,9 @@ This downloads `contracts-by-address.csv.gz` (about 34 MB) from the [snapshot re
 }
 ```
 
-Each result is a row of `contracts-by-address.csv.gz` ([columns](snapshot.md#contracts-by-addresscsvgz)), with `address` renamed `account` as in the live scan. `match` says which column holds your address: `address` when you have `role` in `contract`, `contract` when your address is the contract itself, so you learn its type and who is in it. `snapshotBlock` is the chain's `indexed_through_block`: the row is the state as of that block. `liveScan` says whether the chain has a file in [`deployments/`](../deployments/README.md), so the live scan can check it. Blast and Holesky don't: the snapshot is the only record there. `--chain-id <id>` keeps one chain, and `--format csv` writes CSV with a `# note` line at the end.
+Each result is a row of `contracts-by-address.csv.gz` ([columns](snapshot.md#contracts-by-addresscsvgz)), with `address` renamed `account` as in the live scan. `match` says which column holds your address: `address` when you have `role` in `contract`, `contract` when your address is the contract itself, so you learn its type and who is in it. `snapshotBlock` is the chain's `indexed_through_block`: the row is the state as of that block. `chains` lists every chain the live scan can check and every chain in the snapshot, including those with no rows. `inSnapshot` says whether the old indexer covered the chain, and `liveScan` whether the chain has a file in [`deployments/`](../deployments/README.md), so the live scan can check it. Blast and Holesky don't: the snapshot is the only record there. `--chain-id <id>` keeps one chain, and `--format csv` writes CSV with a `# note` line at the end.
 
-These are candidates, not the current state. Anything that changed after the snapshot's block is missing, and the snapshot isn't exhaustive: it leaves out contracts the indexer never tracked, and `manifest.json` lists known gaps. So, for each chain with `liveScan: true`, run the live scan below to verify the candidates and catch what changed. An empty result means the snapshot has no rows for your address, not that you have no contracts.
+These are candidates, not the current state. Anything that changed after the snapshot's block is missing, and the snapshot isn't exhaustive: it leaves out contracts the indexer never tracked, and `manifest.json` lists known gaps. So run the live scan below on every chain the user might have used, not only the chains with rows: it verifies the candidates and finds contracts created since the snapshot, and contracts on chains the indexer never covered (`inSnapshot: false`). An empty result means the snapshot has no rows for your address, not that you have no contracts.
 
 ## Run the live scan
 
@@ -70,7 +73,7 @@ For a nested result, `share` is what that split pays the intermediate `account`,
 Results also list contracts you own or control, and other roles such as a swapper's beneficiary. To list just the splits that pay you directly:
 
 ```sh
-jq -r '.results[] | select(.role == "recipient" and .depth == 0) | "\(.contract) \(.type) \(.share)"' my-contracts.json
+jq -r '.results[] | select(.role == "recipient" and .depth == 0 and .payoutSplitOf == null) | "\(.contract) \(.type) \(.share)"' my-contracts.json
 ```
 
 | `type` | `role` | Meaning |
@@ -83,7 +86,7 @@ jq -r '.results[] | select(.role == "recipient" and .depth == 0) | "\(.contract)
 | `vesting` | `beneficiary` | A vesting module. |
 | `liquidSplit` | `holder` | You hold the liquid split's ERC1155 token. `balance` is how many of its 1,000 units, and `share` is `balance / 1000`. |
 
-A liquid split pays its holders through a v1 split it controls. That split's `recipient` results carry `payoutSplitOf` (the liquid split) and a `note`: they list the holders as of the liquid split's last distribution, so don't read their `share` as current. The current holders and shares are the liquid split's `holder` results. The nested search doesn't follow these rows.
+A liquid split pays its holders through a v1 split it controls. That split's `recipient` results carry `payoutSplitOf` (the liquid split) and a `note`: they list the holders as of the liquid split's last distribution, so don't read their `share` as current. The current holders and shares are the liquid split's `holder` results. The nested search doesn't follow these rows, but it does follow the payout split itself: money sent straight to it reaches the current holders at the next distribution, so a split that pays a payout split shows up like one that pays the liquid split.
 
 Every result is the current state: a split you were removed from is not listed, and owners, controllers, beneficiaries and pass-through addresses are read from the contract now, not from history.
 
@@ -91,7 +94,7 @@ Every result is the current state: a split you were removed from is not listed, 
 
 | Flag | Use |
 |---|---|
-| `--snapshot [file]` | Search the [indexer snapshot](#start-with-the-snapshot) instead of scanning. No RPC. |
+| `--snapshot [file\|dir\|url]` | Search the [indexer snapshot](#start-with-the-snapshot) instead of scanning. No RPC. |
 | `--format csv` | CSV instead of JSON. Warnings, coverage and `complete` follow the rows as lines starting with `#`. |
 | `--depth <n>` | How many levels of nested contracts to follow. Default 1. `0` lists only contracts that name your address. |
 | `--deployments <file>` | A deployments file other than `deployments/<chainId>.json`. |
@@ -109,13 +112,17 @@ The scan reads current state with `eth_call`: a swapper's beneficiary, an owner,
 { "contract": "0x…s", "type": "swapper", "call": "beneficiary()", "warning": "read failed, so this contract was not checked", "error": "-32000: execution reverted" }
 ```
 
-`coverage` has one entry per factory or SplitMain the script scanned: the block range of its events (`fromBlock` is its deploy block), how many reads it made, and how many failed. `complete` is `true` only when every read succeeded on a supported chain. When it's `false`, rerun the scan, or check the contracts in `warnings` by hand, before you tell the user they have nothing there.
+`coverage` has one entry per factory or SplitMain the script scanned: the block range of its events (`fromBlock` is its deploy block), how many reads it made, and how many failed. If a factory's whole scan fails (for example, `eth_getLogs` keeps failing), its `coverage` entry gets an `error`, a warning says so, and the other factories' results are still returned. `complete` is `true` only when every scan and every read succeeded on a supported chain. When it's `false`, rerun the scan, or check the contracts in `warnings` by hand, before you tell the user they have nothing there.
+
+`complete` covers errors, not wrong answers: an RPC that silently returns no logs for a range it doesn't have (some pruned or lagging nodes do) looks the same as a range with no contracts. If a result looks thin, compare it with the snapshot or try another RPC.
+
+When the nested search stops at `--depth` with contracts left to follow, the output has `truncatedAtDepth` and a warning. That doesn't make it incomplete; raise `--depth` to go further.
 
 A chain with no file in `deployments/` (such as Blast or Holesky) isn't supported: the script prints `"supported": false` with no results and points to the snapshot.
 
 ### Time and RPC cost
 
-A scan is a few hundred requests per chain and takes roughly 1–3 minutes on Alchemy's pay-as-you-go plan, which accepts unlimited `eth_getLogs` block ranges on the major chains. Alchemy's free tier caps each `eth_getLogs` call at 10 blocks, which makes a full scan impractical. Ethereum mainnet v1 adds a `debug_traceTransaction` call for each split it can't rebuild from transaction input. On a public RPC that caps each `eth_getLogs` call at a small block range, a scan can take hours, and some public endpoints prune old logs and fail with errors such as `pruned history unavailable`.
+On an RPC that accepts large `eth_getLogs` ranges, a scan is roughly a hundred to a few thousand requests per chain (about 140 for an address with 764 results on Zora; Ethereum mainnet v1 adds thousands) and takes roughly 1–3 minutes on Alchemy's pay-as-you-go plan, which accepts unlimited `eth_getLogs` block ranges on the major chains. Alchemy's free tier caps each `eth_getLogs` call at 10 blocks, which makes a full scan impractical. Ethereum mainnet v1 adds a `debug_traceTransaction` call for each split it can't rebuild from transaction input. On a public RPC that caps each `eth_getLogs` call at a small block range, a scan can take hours, and some public endpoints prune old logs and fail with errors such as `pruned history unavailable`.
 
 ### What it doesn't find
 
@@ -357,7 +364,7 @@ getlogs $(block LiquidSplitFactory) $TO --address $(addr LiquidSplitFactory) "Cr
 
 Each liquid split also controls a v1 split, its `payoutSplit()`, which it updates to match the holders whenever it distributes. So a holder can also show up as a recipient of that v1 split, as of the last distribution. The script reads `payoutSplit()` from every liquid split and marks those rows with `payoutSplitOf`.
 
-Contracts can hold liquid split tokens too. The script checks the balance of every account at each level of the [nested search](#nested-contracts), with one `balanceOfBatch(accounts, ids)` call per liquid split.
+Contracts can hold liquid split tokens too. The script lists everyone who ever received each liquid split's token from its `TransferSingle` and `TransferBatch` logs, then, at each level of the [nested search](#nested-contracts), reads `balanceOf` only for the accounts on that list.
 
 To find liquid splits that weren't made by the factory, look for ERC1155 `TransferSingle` and `TransferBatch` events with your address as `to` (`cast logs "TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 amount)" "" "" $ME`). That returns every ERC1155 token you ever received, not only liquid splits, so check each contract before you trust it.
 
@@ -365,6 +372,6 @@ To find liquid splits that weren't made by the factory, look for ERC1155 `Transf
 
 A split can pay another split, a swapper, or any other contract. If one of your splits is a recipient of a second split, part of the second split's money reaches you through the first. To find these, repeat the search with each contract you found as the address: a split that names your split as a recipient pays you indirectly.
 
-The script does this from the events it has already read. The only extra RPC calls are liquid split balances for the contracts found at each level. It follows only roles that move money (`recipient`, `tranche-recipient`, `non-waterfall-recipient`, `beneficiary`, `pass-through`, `holder`), not `owner` or `controller`. So if you hold a liquid split's tokens, a split that lists the liquid split as a recipient, or a pass-through wallet that forwards to it, shows up at depth 1. The default `--depth 1` goes one level: contracts that pay into contracts that pay you. Raise it to go further.
+The script does this from the events it has already read. The only extra RPC calls are liquid split balances, for accounts that ever received a liquid split's token. It follows only roles that move money (`recipient`, `tranche-recipient`, `non-waterfall-recipient`, `beneficiary`, `pass-through`, `holder`), not `owner` or `controller`. So if you hold a liquid split's tokens, a split that lists the liquid split as a recipient, or a pass-through wallet that forwards to it, shows up at depth 1. The default `--depth 1` goes one level: contracts that pay into contracts that pay you. Raise it to go further.
 
 To get the money out of a nested split, distribute the outer split first, then the inner one. See [splits.md](splits.md#nested-splits).

@@ -19,9 +19,10 @@
 //   --format json|csv        Output format on stdout. Default: json.
 //
 // Snapshot mode:
-//   --snapshot [file|url]    Search contracts-by-address.csv.gz from the snapshot release. With no value it
-//                            downloads it from GitHub (about 34 MB). With a local file or directory, it reads
-//                            that, and manifest.json from the same directory.
+//   --snapshot [file|dir|url]
+//                            Search contracts-by-address.csv.gz from the snapshot release. With no value it
+//                            downloads it from GitHub (about 34 MB). With a file, directory or URL, it reads
+//                            that, and manifest.json from the same place.
 //   --chain-id <id>          Only rows on this chain.
 //
 // Live scan (RPC):
@@ -54,7 +55,7 @@
 // Network access: a live scan only contacts the RPC URL you give it, and never prints that URL.
 // --snapshot with no file only downloads the snapshot release from github.com.
 
-import { readFileSync, existsSync, statSync, createReadStream } from 'node:fs'
+import { readFileSync, readdirSync, existsSync, statSync, createReadStream } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable, pipeline } from 'node:stream'
@@ -212,6 +213,8 @@ const T = {
   ptwCreated: topicOf('CreatePassThroughWallet(address,(address,bool,address))'),
   vestingCreated: topicOf('CreateVestingModule(address,address,uint256)'),
   liquidCreated: topicOf('CreateLS1155Clone(address)'),
+  transferSingle: topicOf('TransferSingle(address,address,address,uint256,uint256)'),
+  transferBatch: topicOf('TransferBatch(address,address,address,uint256[],uint256[])'),
 }
 
 const SEL = {
@@ -224,7 +227,7 @@ const SEL = {
   owner: selectorOf('owner()'),
   beneficiary: selectorOf('beneficiary()'),
   passThrough: selectorOf('passThrough()'),
-  balanceOfBatch: selectorOf('balanceOfBatch(address[],uint256[])'),
+  balanceOf1155: selectorOf('balanceOf(address,uint256)'),
   payoutSplit: selectorOf('payoutSplit()'),
 }
 
@@ -357,11 +360,22 @@ class RpcError extends Error {
 
 // The RPC refused a batch: rate limited, too large, or answered with something other than an array.
 // rpcMany retries it in smaller batches.
-class BatchRejected extends Error {}
+class BatchRejected extends Error {
+  constructor(msg, res) {
+    super(msg)
+    this.res = res // for its Retry-After header
+  }
+}
 
+// \b so that words such as "generate" and "separate" don't count as "rate".
 const rateLimited = (j) =>
-  j && j.error && (j.error.code === 429 || /rate|limit exceeded|too many requests|capacity|batch/i.test(j.error.message || '')) &&
+  j && j.error && (j.error.code === 429 || /\brate\b|rate.?limit|limit exceeded|too many requests|\bcapacity\b|\bbatch\b/i.test(j.error.message || '')) &&
   !/block range|response size|range|revert/i.test(j.error.message || '')
+
+// A failed call that may succeed if tried again: an error other than a revert or an unsupported
+// method (e.g. "header not found"), or an empty answer.
+const transient = (r) =>
+  r.error ? r.error.code !== 3 && r.error.code !== -32601 && !/revert|method|not supported|unsupported/i.test(r.error.message || '') : r.result == null
 
 // Wait before a retry: the server's Retry-After if it sent one, else exponential backoff with jitter.
 function backoff(attempt, res) {
@@ -379,13 +393,15 @@ async function post(body) {
     try {
       res = await fetch(RPC_URL, { method: 'POST', headers: { 'content-type': 'application/json', ...RPC_HEADERS }, body: JSON.stringify(body) })
     } catch (e) {
+      // A dropped connection on a batch is often the provider refusing it: let rpcMany shrink it.
+      if (batch) throw new BatchRejected(`network error: ${e.cause?.code || e.cause?.message || e.message}`)
       if (attempt >= 6) throw e
       await backoff(attempt)
       continue
     }
     // Some providers answer a batch that is too big with 429, 413 or a 5xx: let rpcMany shrink it.
     if (batch && (res.status === 429 || res.status === 413 || (res.status >= 500 && attempt >= 2)))
-      throw new BatchRejected(`HTTP ${res.status}`)
+      throw new BatchRejected(`HTTP ${res.status}`, res)
     if (res.status === 429 || res.status >= 500) {
       if (attempt >= 8) throw new Error(`HTTP ${res.status} from RPC`)
       await backoff(attempt, res)
@@ -396,11 +412,11 @@ async function post(body) {
     try {
       json = JSON.parse(text)
     } catch {
-      if (batch) throw new BatchRejected(`non-JSON answer, HTTP ${res.status}`)
+      if (batch) throw new BatchRejected(`non-JSON answer, HTTP ${res.status}`, res)
       throw new Error(`RPC returned non-JSON (HTTP ${res.status}): ${redact(text.slice(0, 200))}`)
     }
     if (batch && (!Array.isArray(json) || json.some(rateLimited)))
-      throw new BatchRejected(redact(Array.isArray(json) ? json.find(rateLimited).error.message : json.error?.message || 'not an array'))
+      throw new BatchRejected(redact(Array.isArray(json) ? json.find(rateLimited).error.message : json.error?.message || 'not an array'), res)
     if (!batch && rateLimited(json) && attempt < 8) {
       await backoff(attempt, res)
       continue
@@ -416,6 +432,16 @@ async function rpc(method, params) {
   return json.result
 }
 
+const SINGLE_CONCURRENCY = 8
+
+async function single(c) {
+  try {
+    return { result: await rpc(...c) }
+  } catch (e) {
+    return { error: e.rpc || { message: String(e.message) } }
+  }
+}
+
 // Runs many calls; returns results in order, with `{ error }` for calls that failed.
 async function rpcMany(calls, label) {
   const results = new Array(calls.length)
@@ -428,8 +454,8 @@ async function rpcMany(calls, label) {
     }
   }
   for (let i = 0, rejected = 0; i < calls.length; ) {
-    const slice = calls.slice(i, i + BATCH)
-    if (slice.length > 1) {
+    const slice = calls.slice(i, i + (BATCH > 1 ? BATCH : SINGLE_CONCURRENCY))
+    if (BATCH > 1 && slice.length > 1) {
       const body = slice.map(([method, params], j) => ({ jsonrpc: '2.0', id: i + j, method, params }))
       let json
       try {
@@ -437,10 +463,10 @@ async function rpcMany(calls, label) {
       } catch (e) {
         if (!(e instanceof BatchRejected)) throw e
         // Use smaller batches for the rest of the run, down to single requests, and retry this slice.
-        BATCH = Math.max(1, Math.floor(BATCH / 2))
+        BATCH = Math.max(1, Math.floor(Math.min(BATCH, slice.length) / 2))
         if (!batchShrinkLogged) log(`  RPC refused a batch (${e.message}); using smaller batches, down to single requests if needed`)
         batchShrinkLogged = true
-        await backoff(rejected++)
+        await backoff(rejected++, e.res)
         continue
       }
       rejected = 0
@@ -449,28 +475,21 @@ async function rpcMany(calls, label) {
         const r = byId.get(i + j)
         results[i + j] = !r ? { error: { message: 'missing in batch response' } } : r.error ? { error: r.error } : { result: r.result }
       }
-      // retry the ones the provider dropped
-      for (let j = 0; j < slice.length; j++) {
-        if (results[i + j].error?.message !== 'missing in batch response') continue
-        try {
-          results[i + j] = { result: await rpc(...slice[j]) }
-        } catch (e) {
-          results[i + j] = { error: e.rpc || { message: String(e.message) } }
-        }
-      }
-      i += slice.length
-      done += slice.length
-      tick()
-      continue
+    } else {
+      // single requests, a few at a time
+      const res = await Promise.all(slice.map(single))
+      res.forEach((r, j) => (results[i + j] = r))
     }
-    try {
-      results[i] = { result: await rpc(...slice[0]) }
-    } catch (e) {
-      results[i] = { error: e.rpc || { message: String(e.message) } }
-    }
-    i++
-    done++
+    i += slice.length
+    done += slice.length
     tick()
+  }
+  // Try each call that failed for a reason other than a revert once more, on its own.
+  const again = results.flatMap((r, i) => (transient(r) ? [i] : []))
+  for (let k = 0; k < again.length; k += SINGLE_CONCURRENCY) {
+    const idx = again.slice(k, k + SINGLE_CONCURRENCY)
+    const res = await Promise.all(idx.map((i) => single(calls[i])))
+    idx.forEach((i, j) => (results[i] = res[j]))
   }
   return results
 }
@@ -488,6 +507,7 @@ async function getLogs(filter, from, to, label) {
   let failedSpan = Infinity // don't grow back into a range size that just failed
   let okSinceFail = 0
   let hardCap = Infinity // a fixed range limit the provider told us about
+  let failures = 0
   while (cur <= to) {
     const end = Math.min(to, cur + span - 1)
     try {
@@ -500,12 +520,15 @@ async function getLogs(filter, from, to, label) {
     } catch (e) {
       if (!(e instanceof RpcError)) throw e
       if (span <= 1) throw new Error(`${label}: eth_getLogs failed on a single block ${cur}: ${e.message}`)
+      const msg = e.rpc?.message || ''
+      // An error that isn't about the range or the size of the answer may be the provider struggling:
+      // wait a little before trying a smaller range.
+      if (!/range|limit|size|exceed|too (many|large|big)|max/i.test(msg)) await backoff(Math.min(failures++, 4))
       failedSpan = span
       okSinceFail = 0
       span = Math.max(1, Math.floor(span / 2))
       // Use the provider's hint when it gives one: a range that will work ("[0x0, 0xa8c927]"),
       // or its fixed limit ("limited to a 10,000 range").
-      const msg = e.rpc?.message || ''
       const suggested = msg.match(/\[(0x[0-9a-f]+),\s*(0x[0-9a-f]+)\]/i)
       // (?![\dkm]) so that "10K logs" isn't read as 10
       const limit = msg.match(/(\d[\d,]*)(?![\dkm])\s*(?:-\s*)?(?:blocks?\s*)?range/i) || msg.match(/range[^\d]{0,20}(\d[\d,]*)(?![\dkm])/i)
@@ -545,9 +568,9 @@ function readError(r, minLength = 66) {
 // Count reads against the scanned contract `key`, and record each failed one as a warning, so a read
 // that failed is reported as "not checked" rather than taken as "no match". `items[i]` names the
 // contract and call behind `results[i]`. Returns whether each read succeeded.
-function checkReads(ctx, key, items, results, minLength) {
-  const cov = ctx.coverage.get(key)
+function checkReads(ctx, key, items, results, minLength, keys) {
   return results.map((r, i) => {
+    const cov = ctx.coverage.get(keys ? keys[i] : key)
     const error = readError(r, minLength)
     cov.reads++
     if (!error) return true
@@ -929,56 +952,53 @@ async function scanVesting(c, to) {
   return logs.map((l) => ({ contract: topicAddr(l.topics[1]), type: 'vesting', role: 'beneficiary', account: topicAddr(l.topics[2]) }))
 }
 
-// Liquid splits. Holders are read later, for each level of the nested search (liquidHolders), since
-// contracts found along the way can hold liquid split tokens too. Here: list them, and read the v1 split
-// each one controls (`payoutSplit`), whose recipients are the holders as of the last distribution.
+// Liquid splits. List them, everyone who ever received one of their tokens (from TransferSingle and
+// TransferBatch logs), and the v1 split each one controls (`payoutSplit`), whose recipients are the
+// holders as of its last distribution. Current balances are read later, in liquidHolders, only for
+// the accounts the nested search reaches, since contracts found along the way can hold tokens too.
 async function scanLiquid(c, key, to, ctx) {
   const logs = await getLogs({ address: c.address, topics: [T.liquidCreated] }, c.deployBlock, to, 'CreateLS1155Clone')
   const list = logs.map((l) => topicAddr(l.topics[1]))
   log(`  ${list.length} liquid splits`)
+  const holders = new Map(list.map((ls) => [ls, new Set()]))
+  for (let i = 0; i < logs.length; i += 100) {
+    const chunk = logs.slice(i, i + 100)
+    const transfers = await getLogs(
+      { address: chunk.map((l) => topicAddr(l.topics[1])), topics: [[T.transferSingle, T.transferBatch]] },
+      Math.min(...chunk.map((l) => parseInt(l.blockNumber, 16))),
+      to,
+      'liquid split token transfers',
+    )
+    for (const l of transfers) holders.get(l.address.toLowerCase())?.add(topicAddr(l.topics[3]))
+  }
   const res = await rpcMany(list.map((ls) => call(ls, SEL.payoutSplit)), 'payoutSplit()')
   const ok = checkReads(ctx, key, list.map((ls) => ({ contract: ls, type: 'liquidSplit', call: 'payoutSplit()' })), res)
   list.forEach((ls, i) => {
-    ctx.liquidSplits.push({ address: ls, key })
-    if (ok[i]) ctx.payoutSplits.set(resultAddr(res[i]), ls)
+    ctx.liquidSplits.push({ address: ls, key, holders: holders.get(ls) })
+    if (ok[i]) {
+      ctx.payoutSplits.set(resultAddr(res[i]), ls)
+      ctx.payoutSplitOf.set(ls, resultAddr(res[i]))
+    }
   })
   return []
 }
 
-// Holder edges for `accounts` in every liquid split: one balanceOfBatch call per liquid split and
-// chunk of accounts. share = balance / 1,000.
+// Holder edges for `accounts`: the current balance of each account that ever received a liquid
+// split's token. share = balance / 1,000.
 async function liquidHolders(accounts, ctx) {
-  const CHUNK = 100
-  const jobs = []
-  for (const ls of ctx.liquidSplits)
-    for (let i = 0; i < accounts.length; i += CHUNK) jobs.push({ ls, accounts: accounts.slice(i, i + CHUNK) })
-  const word = (n) => n.toString(16).padStart(64, '0')
-  // balanceOfBatch(address[] owners, uint256[] ids), every id 0
-  const data = (accts) =>
-    SEL.balanceOfBatch +
-    word(64) +
-    word(64 + 32 * (accts.length + 1)) +
-    word(accts.length) +
-    accts.map((a) => pad32(a).slice(2)).join('') +
-    word(accts.length) +
-    word(0).repeat(accts.length)
-  const res = await rpcMany(jobs.map((j) => call(j.ls.address, data(j.accounts))), 'liquid split balances')
+  const pairs = []
+  for (const ls of ctx.liquidSplits) for (const a of accounts) if (ls.holders.has(a)) pairs.push({ ls, account: a })
+  const res = await rpcMany(
+    pairs.map((p) => call(p.ls.address, SEL.balanceOf1155 + pad32(p.account).slice(2) + '0'.repeat(64))),
+    'liquid split balances',
+  )
+  ctx.holderReads += pairs.length
+  const ok = checkReads(ctx, null, pairs.map((p) => ({ contract: p.ls.address, type: 'liquidSplit', call: 'balanceOf(account, 0)', account: p.account })), res, 66, pairs.map((p) => p.ls.key))
   const edges = []
-  jobs.forEach((j, i) => {
-    const [ok] = checkReads(
-      ctx,
-      j.ls.key,
-      [{ contract: j.ls.address, type: 'liquidSplit', call: 'balanceOfBatch(accounts, 0)', accounts: j.accounts }],
-      [res[i]],
-      2 + 64 * (2 + j.accounts.length),
-    )
-    if (!ok) return
-    const balances = decodeHex(['uint[]'], res[i].result)[0]
-    j.accounts.forEach((a, k) => {
-      const bal = balances[k]
-      if (bal > 0n)
-        edges.push({ contract: j.ls.address, type: 'liquidSplit', role: 'holder', account: a, share: Number(bal) / LIQUID_SUPPLY, balance: bal.toString() })
-    })
+  pairs.forEach((p, i) => {
+    const bal = ok[i] ? BigInt(res[i].result) : 0n
+    if (bal > 0n)
+      edges.push({ contract: p.ls.address, type: 'liquidSplit', role: 'holder', account: p.account, share: Number(bal) / LIQUID_SUPPLY, balance: bal.toString() })
   })
   return edges
 }
@@ -1079,22 +1099,35 @@ async function snapshotMode(opts) {
   if (rest) onLine(rest)
   if (!header) throw new Error(`${src.csv} is empty`)
 
-  const byChain = new Map()
-  for (const r of results) byChain.set(r.chainId, (byChain.get(r.chainId) || 0) + 1)
-  const chains = [...byChain].map(([chainId, rows]) => ({
-    chainId,
-    name: chainInfo.get(chainId)?.name ?? null,
-    snapshotBlock: chainInfo.get(chainId)?.indexed_through_block ?? null,
-    rows,
-    // whether the live scan can check this chain (Blast and Holesky can't: they have shut down)
-    liveScan: existsSync(deploymentsFile(chainId)),
-  }))
+  // Every chain the live scan can check (a file in deployments/) and every chain in the snapshot, with or
+  // without rows: a chain with no rows can still have contracts the snapshot doesn't list.
+  const rows = new Map()
+  for (const r of results) rows.set(r.chainId, (rows.get(r.chainId) || 0) + 1)
+  const deployments = new Map()
+  const dir = dirname(deploymentsFile(1))
+  for (const f of readdirSync(dir).filter((f) => /^\d+\.json$/.test(f))) {
+    const json = JSON.parse(readFileSync(join(dir, f), 'utf8'))
+    deployments.set(Number(f.slice(0, -5)), json.name)
+  }
+  const chains = [...new Set([...deployments.keys(), ...chainInfo.keys()])]
+    .filter((id) => !opts.chainId || id === opts.chainId)
+    .sort((a, b) => a - b)
+    .map((chainId) => ({
+      chainId,
+      name: chainInfo.get(chainId)?.name ?? deployments.get(chainId) ?? null,
+      inSnapshot: chainInfo.has(chainId),
+      snapshotBlock: chainInfo.get(chainId)?.indexed_through_block ?? null,
+      rows: rows.get(chainId) || 0,
+      // whether the live scan can check this chain (Blast and Holesky can't: they have shut down)
+      liveScan: deployments.has(chainId),
+    }))
   const note =
-    'Candidates from the indexer snapshot, as of each chain\'s snapshotBlock. Verify each one on the chain before you rely on it, ' +
-    'and run the live scan (without --snapshot) on each chain with liveScan true to catch changes since then. ' +
+    'Candidates from the indexer snapshot, as of each chain\'s snapshotBlock. Verify each one on the chain before you rely on it. ' +
+    'Then run the live scan (without --snapshot) on every chain the user might have used, including chains with no rows here: ' +
+    'contracts created since the snapshot, and chains the indexer never covered (inSnapshot false), only show up in the live scan. ' +
     'The snapshot is not exhaustive: it misses contracts the indexer never tracked, and manifest.json lists known gaps.'
   const asContract = results.filter((r) => r.match !== 'address').length
-  log(`Found ${results.length} rows on ${chains.length} chains (${results.length - asContract} name the address, ${asContract} are the address's own contract).`)
+  log(`Found ${results.length} rows on ${rows.size} chains (${results.length - asContract} name the address, ${asContract} are the address's own contract).`)
   log(note)
 
   if (opts.format === 'csv') {
@@ -1105,7 +1138,7 @@ async function snapshotMode(opts) {
     for (const w of warnings) lines.push(`# warning,${csvCell(w.warning)}`)
     process.stdout.write(lines.join('\n') + '\n')
   } else {
-    const out = { source: 'snapshot', snapshot: SNAPSHOT_TAG, address: target, note, chains, results, warnings }
+    const out = { source: 'snapshot', file: src.csv, exportedAt: manifest?.exported_at ?? null, address: target, note, chains, results, warnings }
     process.stdout.write(JSON.stringify(out, null, 2) + '\n')
   }
 }
@@ -1122,7 +1155,7 @@ function writeScan(opts, out) {
     for (const w of out.warnings)
       lines.push(['# warning', w.contract, w.type, w.call, w.warning, w.error, w.tx].map(csvCell).join(','))
     for (const c of out.coverage)
-      lines.push(['# coverage', c.contract, c.address, c.fromBlock, c.toBlock, `${c.reads - c.failedReads}/${c.reads} reads ok`, c.complete].map(csvCell).join(','))
+      lines.push(['# coverage', c.contract, c.address, c.fromBlock, c.toBlock, `${c.reads - c.failedReads}/${c.reads} reads ok`, c.complete, c.error].map(csvCell).join(','))
     lines.push(`# complete,${out.complete}`)
     process.stdout.write(lines.join('\n') + '\n')
   } else {
@@ -1155,7 +1188,16 @@ async function main() {
     return
   }
   const supported = !!opts.deployments || existsSync(deploymentsFile(chainId))
-  const ctx = { trace: opts.trace, warnings: [], v1Controllers: new Map(), coverage: new Map(), liquidSplits: [], payoutSplits: new Map() }
+  const ctx = {
+    trace: opts.trace,
+    warnings: [],
+    v1Controllers: new Map(),
+    coverage: new Map(),
+    liquidSplits: [],
+    payoutSplits: new Map(), // payout split -> liquid split
+    payoutSplitOf: new Map(), // liquid split -> payout split
+    holderReads: 0,
+  }
   if (!supported)
     ctx.warnings.push({ warning: `no deployments/${chainId}.json: only the contracts passed with --contract were scanned` })
   const jobs = []
@@ -1166,47 +1208,56 @@ async function main() {
     scanned.push(key)
     ctx.coverage.set(key, { contract: key, address: c.address, fromBlock: c.deployBlock, toBlock: latest, reads: 0, failedReads: 0 })
   }
+  // If one scanner fails (e.g. eth_getLogs keeps failing), keep the others' results and report it.
+  const guard = (keys, job) =>
+    job.catch((e) => {
+      const error = redact(e.message)
+      for (const k of keys) ctx.coverage.get(k).error = error
+      ctx.warnings.push({ contract: keys.join(' '), warning: 'scan failed, so the contracts this factory created were not checked', error })
+      log(`  ${keys.join(', ')}: scan failed (${error}); continuing without it`)
+      return []
+    })
 
   for (const [key, c] of all('SplitMain')) {
     scan(key, c)
-    jobs.push(scanSplitMain(c, key, latest, target, ctx))
+    jobs.push(guard([key], scanSplitMain(c, key, latest, target, ctx)))
   }
   const factories = Object.entries(V2_FACTORY_LABELS).flatMap(([base, label]) =>
     all(base).map(([key, c]) => ({ ...c, key, label })),
   )
   if (factories.length) {
     for (const f of factories) scan(f.key, f)
-    jobs.push(scanSplitsV2(factories, latest, target, ctx))
+    jobs.push(guard(factories.map((f) => f.key), scanSplitsV2(factories, latest, target, ctx)))
   }
   for (const [key, c] of all('WaterfallModuleFactory')) {
     scan(key, c)
-    jobs.push(scanWaterfalls(c, latest))
+    jobs.push(guard([key], scanWaterfalls(c, latest)))
   }
   for (const [key, c] of all('SwapperFactory')) {
     scan(key, c)
     jobs.push(
-      scanOwnedModules(c, key, latest, T.swapperCreated, 'swapper', `CreateSwapper (${key})`, [
+      guard([key], scanOwnedModules(c, key, latest, T.swapperCreated, 'swapper', `CreateSwapper (${key})`, [
         [SEL.beneficiary, 'beneficiary', 'beneficiary()'],
         [SEL.owner, 'owner', 'owner()'],
-      ], ctx),
+      ], ctx)),
     )
   }
   for (const [key, c] of all('PassThroughWalletFactory')) {
     scan(key, c)
     jobs.push(
-      scanOwnedModules(c, key, latest, T.ptwCreated, 'passThroughWallet', `CreatePassThroughWallet (${key})`, [
+      guard([key], scanOwnedModules(c, key, latest, T.ptwCreated, 'passThroughWallet', `CreatePassThroughWallet (${key})`, [
         [SEL.passThrough, 'pass-through', 'passThrough()'],
         [SEL.owner, 'owner', 'owner()'],
-      ], ctx),
+      ], ctx)),
     )
   }
   for (const [key, c] of all('VestingModuleFactory')) {
     scan(key, c)
-    jobs.push(scanVesting(c, latest))
+    jobs.push(guard([key], scanVesting(c, latest)))
   }
   for (const [key, c] of all('LiquidSplitFactory')) {
     scan(key, c)
-    jobs.push(scanLiquid(c, key, latest, ctx))
+    jobs.push(guard([key], scanLiquid(c, key, latest, ctx)))
   }
   if (!jobs.length) die('no Splits contracts to scan; pass --deployments or --contract')
 
@@ -1249,20 +1300,30 @@ async function main() {
       const result = { chainId, ...e, depth, ...(via ? { via } : {}) }
       seen.set(key, result)
       results.push(result)
-      if (PAYEE_ROLES.has(e.role) && !e.payoutSplitOf && e.contract !== target && !next.has(e.contract) && !frontier.has(e.contract))
-        next.set(e.contract, via || [])
+      if (!PAYEE_ROLES.has(e.role) || e.payoutSplitOf) continue
+      const add = (a, path) => {
+        if (a !== target && !next.has(a) && !frontier.has(a)) next.set(a, path)
+      }
+      add(e.contract, via || [])
+      // Money sent straight to a liquid split's payout split also reaches its holders.
+      if (e.role === 'holder' && ctx.payoutSplitOf.has(e.contract)) add(ctx.payoutSplitOf.get(e.contract), [...(via || []), e.contract])
     }
     frontier = next
   }
+  // --depth stopped the search with contracts whose payers weren't looked for. That doesn't make the
+  // scan incomplete: deeper levels are indirect.
+  const truncatedAtDepth = frontier.size ? opts.depth : undefined
+  if (frontier.size)
+    ctx.warnings.push({ warning: `stopped at --depth ${opts.depth}: ${frontier.size} contracts may have payers one level further; raise --depth to follow them` })
 
-  const coverage = [...ctx.coverage.values()].map((c) => ({ ...c, complete: c.failedReads === 0 }))
+  const coverage = [...ctx.coverage.values()].map((c) => ({ ...c, complete: c.failedReads === 0 && !c.error }))
   const complete = supported && coverage.every((c) => c.complete)
   const secs = ((Date.now() - started) / 1000).toFixed(1)
-  log(`Found ${results.length} roles in ${new Set(results.map((r) => r.contract)).size} contracts. ${requestCount} HTTP requests, ${secs}s.`)
+  log(`Found ${results.length} roles in ${new Set(results.map((r) => r.contract)).size} contracts. ${requestCount} HTTP requests (${ctx.holderReads} liquid split balance reads), ${secs}s.`)
   if (ctx.warnings.length) log(`${ctx.warnings.length} warnings (see "warnings" in the output)`)
   if (!complete) log('Incomplete: some contracts were not checked (see "warnings" and "coverage"). A missing contract may be one of them.')
 
-  writeScan(opts, { chainId, address: target, toBlock: latest, supported, complete, scanned, coverage, results, warnings: ctx.warnings })
+  writeScan(opts, { chainId, address: target, toBlock: latest, supported, complete, truncatedAtDepth, scanned, coverage, results, warnings: ctx.warnings })
 }
 
 main().catch((e) => {
