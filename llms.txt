@@ -1,6 +1,6 @@
 # Splits Protocol
 
-> Open source onchain payment contracts (splits, waterfalls, swappers, vesting, pass-through wallets) on many EVM chains. Splits no longer runs an app or API for the protocol; use the contracts directly with your own RPC endpoint and Foundry's cast. Start with AGENTS.md.
+> Open source onchain payment contracts (splits, waterfalls, swappers, vesting, pass-through wallets) on many EVM chains. Splits no longer runs the protocol Explorer or a data API; use the contracts directly with your own RPC endpoint and Foundry's cast. Start with AGENTS.md.
 
 ## Start here
 
