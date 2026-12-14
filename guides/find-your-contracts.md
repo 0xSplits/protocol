@@ -90,7 +90,10 @@ A liquid split pays its holders through a v1 split it controls. That split's `re
 
 ### A contract's own rows
 
-If the address you search is itself a contract the scan found (a split, waterfall, swapper, pass-through wallet, vesting module or liquid split from the factories in `deployments/`), the output also has `contractType`, and its own rows come first in `results` with `"match": "contract"` and no `depth`: who has which role in it now, such as a split's recipients and owner or controller, a swapper's beneficiary and owner, or a liquid split's current holders. Rows with `"match": "address"` are the roles the address has in other contracts, as above. Use this to find out what a contract is before acting on it. `contractType` is `null` when the address isn't a contract the scan found; that alone doesn't make it a wallet, since the scan doesn't see contracts deployed outside the factories.
+If the address you search is itself a contract the scan found (a split, waterfall, swapper, pass-through wallet, vesting module or liquid split from the factories in `deployments/`), the output also has `contractType`, and its own rows come first in `results` with `"match": "contract"` and no `depth`: who has which role in it now, such as a split's recipients and owner or controller, a swapper's beneficiary and owner, or a liquid split's current holders. Rows with `"match": "address"` are the roles the address has in other contracts, as above. Use this to find out what a contract is before acting on it:
+
+- **A payout split.** If the address is the v1 split behind a factory liquid split, the output also has a top-level `payoutSplitOf` (the liquid split): distribute the liquid split, never this split. `contractType` alone says `splitV1` for it. The scan doesn't know the payout splits of liquid splits made outside the factory, such as Chaos's, so the [payout-split check in splits.md](splits.md#which-version-is-it) stays required before distributing any v1 split.
+- **`contractType: null`** means the scan didn't identify the address: it isn't a contract from the factories in `deployments/`, or the scan or reads that would have found it failed. Check `complete` and `warnings` first. Treat null as unknown and stop; it doesn't mean the address is a wallet.
 
 ```sh
 jq '{contractType, own: [.results[] | select(.match == "contract") | {role, account, share}]}' my-contracts.json
@@ -160,6 +163,9 @@ On Ethereum, pass-through wallets were created by two factories, `PassThroughWal
 # getlogs FROM TO <cast logs arguments...>
 getlogs() {
   local from=$1 to=$2 step=${STEP:-100000} end out tmp; shift 2
+  case $from in ''|*[!0-9]*) echo "getlogs: UNCHECKED: start block '$from' is not a block number" >&2; return 1 ;; esac
+  case $to in ''|*[!0-9]*) echo "getlogs: UNCHECKED: end block '$to' is not a block number" >&2; return 1 ;; esac
+  [ "$from" -le "$to" ] || { echo "getlogs: UNCHECKED: start block $from is after end block $to" >&2; return 1; }
   tmp=$(mktemp) || return 1
   while [ "$from" -le "$to" ]; do
     end=$(( from + step - 1 )); [ "$end" -gt "$to" ] && end=$to
@@ -178,7 +184,9 @@ getlogs() {
 }
 ```
 
-If a range keeps failing, `getlogs` prints no logs at all, names the unread blocks on stderr and returns 1. Its output is then unchecked, not empty: a pipe such as `getlogs ... | jq ...` hides the exit status, so capture the output first (`if LOGS=$(getlogs ...); then ...`) and report the failure, as the recipes below do. Never read an empty result after a failure as "no logs".
+If a range keeps failing, or a bound isn't a block number (for example `TO=$(cast block-number ...)` failed, or a `deployBlock` is `null`), `getlogs` prints no logs at all, says `UNCHECKED` on stderr and returns 1. Its output is then unchecked, not empty. Where a result is acted on, capture it first (`if LOGS=$(getlogs ...); then ...`) and report the failure, as the [withdraw](withdraw.md#which-tokens) and [liquid split](splits.md#liquid-split) recipes do. The recipes on this page pipe `getlogs` straight into `jq` to stay short: a failure still prints its `UNCHECKED` line, but the rest of the pipe carries on with what it has, so if you see one, that recipe's result is incomplete. Fix the RPC or range and run it again.
+
+An RPC can also answer a range with an empty list instead of an error. `getlogs` can't tell that from a range with no events; see `complete` in [Not found or not checked](#not-found-or-not-checked).
 
 `STEP` sets the starting chunk. Use your provider's documented limit if you know it. Unlike the script, this function never grows the chunk again, so a large `STEP` that fails once stays halved.
 

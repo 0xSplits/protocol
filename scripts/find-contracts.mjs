@@ -1172,6 +1172,7 @@ function writeScan(opts, out) {
     for (const c of out.coverage)
       lines.push(['# coverage', c.contract, c.address, c.fromBlock, c.toBlock, `${c.reads - c.failedReads}/${c.reads} reads ok`, c.complete, c.error].map(csvCell).join(','))
     if (out.contractType) lines.push(`# contractType,${out.contractType}`)
+    if (out.payoutSplitOf) lines.push(`# payoutSplitOf,${out.payoutSplitOf}`)
     if (out.truncatedAtDepth) lines.push(`# truncatedAtDepth,${out.truncatedAtDepth.depth},${out.truncatedAtDepth.contracts}`)
     lines.push(`# complete,${out.complete}`)
     process.stdout.write(lines.join('\n') + '\n')
@@ -1293,11 +1294,13 @@ async function main() {
 
   // The address may be a contract the scan found. Report its own rows (its type and who has which role
   // in it) apart from the roles the address has in other contracts, as snapshot mode does.
+  // A liquid split's own holders are read here and kept out of `edges`, so the nested search below
+  // doesn't read them a second time and add the two together.
   const ownLs = ctx.liquidSplits.find((ls) => ls.address === target)
-  if (ownLs) edges.push(...(await guard([ownLs.key], liquidHolders([...ownLs.holders], ctx, target))))
+  const ownHolders = ownLs ? await guard([ownLs.key], liquidHolders([...ownLs.holders], ctx, target)) : []
   const own = []
   const ownSeen = new Map()
-  for (const e of edges) {
+  for (const e of [...edges, ...ownHolders]) {
     if (e.contract !== target) continue
     const key = `${e.role}|${e.account}|${e.tranche ?? ''}`
     const prev = ownSeen.get(key)
@@ -1310,6 +1313,8 @@ async function main() {
     own.push(row)
   }
   const contractType = ownLs ? 'liquidSplit' : (own[0]?.type ?? null)
+  // A v1 split that is a factory liquid split's payout split: distribute the liquid split, never this.
+  const payoutSplitOf = ctx.payoutSplits.get(target)
 
   // Direct matches, then contracts that pay into a found contract (up to --depth levels).
   const results = []
@@ -1359,11 +1364,12 @@ async function main() {
   const complete = supported && coverage.every((c) => c.complete)
   const secs = ((Date.now() - started) / 1000).toFixed(1)
   if (contractType) log(`${target} is itself a ${contractType} with ${own.length} roles (rows with "match": "contract").`)
+  if (payoutSplitOf) log(`${target} is the payout split of liquid split ${payoutSplitOf}: distribute the liquid split, not this split.`)
   log(`Found ${results.length} roles in ${new Set(results.map((r) => r.contract)).size} contracts. ${requestCount} HTTP requests (${ctx.holderReads} liquid split balance reads), ${secs}s.`)
   if (ctx.warnings.length) log(`${ctx.warnings.length} warnings (see "warnings" in the output)`)
   if (!complete) log('Incomplete: some contracts were not checked (see "warnings" and "coverage"). A missing contract may be one of them.')
 
-  writeScan(opts, { chainId, address: target, toBlock: latest, supported, complete, truncatedAtDepth, contractType, scanned, coverage, results: [...own, ...results], warnings: ctx.warnings })
+  writeScan(opts, { chainId, address: target, toBlock: latest, supported, complete, truncatedAtDepth, contractType, payoutSplitOf, scanned, coverage, results: [...own, ...results], warnings: ctx.warnings })
 }
 
 main().catch((e) => {

@@ -32,7 +32,7 @@ A payout or withdrawal is one or more transactions. For each one: read the live 
 
 ### Pay out a contract
 
-Start from the chain, the contract and the token. First work out what the contract is: [splits.md](guides/splits.md#which-version-is-it) for a split, or run `scripts/find-contracts.mjs --address <the contract>` and read `contractType` and the rows with `"match": "contract"` ([its own rows](guides/find-your-contracts.md#a-contracts-own-rows)). If you can't tell, stop and report it as unknown. Then:
+Start from the chain, the contract and the token. First work out what the contract is: [splits.md](guides/splits.md#which-version-is-it) for a split, or run `scripts/find-contracts.mjs --address <the contract>` and read `contractType`, `payoutSplitOf` and the rows with `"match": "contract"` ([its own rows](guides/find-your-contracts.md#a-contracts-own-rows)). A null `contractType` means unknown, not a wallet, and the scan can't spot the payout split of a liquid split made outside the factory, so run the [payout-split check](guides/splits.md#which-version-is-it) before distributing any v1 split. If you can't tell, stop and report it as unknown. Then:
 
 - **Split, v1 or v2:** rebuild the recipients and check them against the onchain hash, then distribute ([splits.md](guides/splits.md#distribute)). A v1 or pull split leaves credits to [withdraw](guides/withdraw.md).
 - **Liquid split, or its payout split:** distribute through the liquid split, never through `SplitMain` on its payout split ([splits.md](guides/splits.md#liquid-split)). Holders then withdraw from `SplitMain`.
