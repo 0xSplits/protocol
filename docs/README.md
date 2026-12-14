@@ -67,10 +67,15 @@ There are three versions of the v2 push and pull factories. All three use the sa
 | Split emits `SplitUpdated` when created | No (read the factory's `SplitCreated`) | Yes | Yes |
 | `updateBlockNumber()` on the split | Not present | Present | Present |
 | Pull split `depositToWarehouse` | Not pausable | Pausable | Pausable |
-| Pull split with mainnet USDT | Can't distribute | Can't distribute | Works |
+| Pull split, first distribution of mainnet USDT | Reverts (owner must approve first) | Needs a very high gas limit (deposit first) | Works |
 | `eip712Domain()` name, version | `splitWallet`, `2` | `splitWallet`, `2.1` | `PullSplit` or `PushSplit`, `2.2` |
 
-The USDT problem: a pull split approves the Warehouse the first time it deposits a token. In v2.0 and v2.1 that path fails for tokens like mainnet USDT, whose `approve` returns nothing and whose failed `transferFrom` uses up all gas. v2.2 checks the allowance before depositing. Push splits are not affected. An owned v2.0 or v2.1 pull split can work around it by approving the Warehouse for the token through `execCalls`, then distributing.
+The USDT problem: a pull split approves the Warehouse the first time it deposits a token. v2.2 checks the allowance first and is not affected; nor are push splits, or a token the split has deposited before. v2.0 and v2.1 instead try the deposit, and approve and retry only if it fails:
+
+- **v2.1** breaks on tokens whose failed `transferFrom` uses up all the gas it is given, such as mainnet USDT (it fails with an `assert`). The failed deposit is two calls deep, so the split keeps only about 1/32 of its gas, and that has to pay for the approve, the retry and the rest of the distribution, including the transfer to every recipient. Measured first distributions of USDT on an Ethereum fork: about 4.3M gas with 2 recipients, 11M with 10, 20M with 20. Above about 16 recipients that is more than the 16,777,216 gas a transaction may use on Ethereum (EIP-7825). Calling the split's `depositToWarehouse` first costs about 2.7M gas whatever the number of recipients; after that, distributions cost normal gas.
+- **v2.0** has the same problem, and also calls `approve` expecting a return value. Tokens whose `approve` returns nothing, such as USDT, then revert at any gas limit. Only an owner can fix it, by approving the Warehouse from the split with `execCalls`.
+
+What to do in each case: [USDT in older pull splits](../guides/splits.md#usdt-in-older-pull-splits).
 
 To tell which version a split is, call `eip712Domain()` on it, or `FACTORY()` and compare with the factory addresses in [deployments](../deployments/README.md).
 

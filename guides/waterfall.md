@@ -76,6 +76,14 @@ cast send $WATERFALL "withdraw(address)" $RECIPIENT --rpc-url $RPC_URL --account
 
 `withdraw` always pays the address you pass, not the caller.
 
+Anyone can call `waterfallFundsPull`, so a waterfall can hold pull balances even if you never used it. If `fundsPendingWithdrawal()` is above 0, check every recipient:
+
+```sh
+for R in $(cast call $WATERFALL "getTranches()(address[],uint256[])" --rpc-url $RPC_URL | head -1 | tr -d '[],'); do
+  echo "$R $(cast call $WATERFALL "getPullBalance(address)(uint256)" $R --rpc-url $RPC_URL)"
+done
+```
+
 ## Recover other tokens
 
 Tokens other than the waterfall's token can't be paid out through the tranches. Send the whole balance of one to an allowed recipient:
