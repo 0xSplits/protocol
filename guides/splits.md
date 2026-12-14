@@ -397,7 +397,7 @@ Each moves the contract's whole balance of that token into the payout split and 
 **Every other liquid split not made by the factory** is ABI-specific. Their bytecode, checked for known function selectors, falls in two groups. Most are ERC-721 liquid splits with `distributeFunds(address,address[],address)`, `payoutSplit()` and `scaledPercentBalanceOf(address)`: holders are the NFT owners, weighted by `scaledPercentBalanceOf` (out of 1,000,000), not by an ERC-1155 balance out of 1,000. Seven have no known distribute function at all. For any of them, read the verified source or ABI on the chain's block explorer before you build a call, check the holders' weights add up to the full amount, and simulate on a fork. If you can't confirm the ABI, stop and report it.
 
 <details>
-<summary>The 59 others in the snapshot</summary>
+<summary>The 60 others in the snapshot</summary>
 
 | Chain | Liquid split | Bytecode shows |
 |---|---|---|
