@@ -98,7 +98,7 @@ Every result is the current state: a split you were removed from is not listed, 
 | `--contract Name=0x…[@block]` | Add or override a contract, e.g. `--contract SwapperFactory=0xa244…@7778070`. Without `@block`, the script finds the deploy block by binary search with `eth_getCode`. |
 | `--to-block <n>` | Stop at this block instead of the latest. |
 | `--max-range <n>` | Largest block range for one `eth_getLogs` call. Default 20,000,000. |
-| `--batch <n>` | Calls per JSON-RPC batch. Default 50. The script falls back to single calls if the RPC rejects batches. |
+| `--batch <n>` | Calls per JSON-RPC batch. Default 50. When the RPC refuses a batch (HTTP 429, a batch-size error), the script waits, honoring `Retry-After`, and halves the batch for the rest of the run, down to single calls. |
 | `--no-trace` | Ethereum mainnet only: don't call `debug_traceTransaction` (see [Ethereum mainnet v1](#ethereum-mainnet-v1-splits)). |
 
 ### Not found or not checked

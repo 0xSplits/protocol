@@ -40,7 +40,8 @@
 //                            beneficiary, pass-through, controller, liquid split balances) is still read at
 //                            the latest block.
 //   --max-range <n>          Largest block range for one eth_getLogs request. Default: 20000000.
-//   --batch <n>              JSON-RPC batch size for eth_call and friends. Default: 50. Use 1 if your RPC rejects batches.
+//   --batch <n>              JSON-RPC batch size for eth_call and friends. Default: 50. Halved for the rest of the run, down
+//                            to single requests, whenever the RPC refuses a batch (HTTP 429 and the like).
 //   --no-trace               Ethereum mainnet v1 only: don't call debug_traceTransaction for splits whose
 //                            recipients can't be recovered from transaction input.
 //
@@ -334,9 +335,9 @@ const log = (msg) => process.stderr.write(msg + '\n')
 
 let RPC_URL
 let RPC_HEADERS = {}
-let BATCH = 50
+let BATCH = 50 // shrinks for the rest of the run when the RPC refuses a batch
+let batchShrinkLogged = false
 let requestCount = 0
-let batchSupported = true
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // Hide the RPC URL, and any API key in its path or query, in text we print.
 const redact = (s) => {
@@ -354,7 +355,24 @@ class RpcError extends Error {
   }
 }
 
+// The RPC refused a batch: rate limited, too large, or answered with something other than an array.
+// rpcMany retries it in smaller batches.
+class BatchRejected extends Error {}
+
+const rateLimited = (j) =>
+  j && j.error && (j.error.code === 429 || /rate|limit exceeded|too many requests|capacity|batch/i.test(j.error.message || '')) &&
+  !/block range|response size|range|revert/i.test(j.error.message || '')
+
+// Wait before a retry: the server's Retry-After if it sent one, else exponential backoff with jitter.
+function backoff(attempt, res) {
+  const after = res?.headers.get('retry-after')
+  let ms = after ? (/^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()) : NaN
+  if (!(ms >= 0)) ms = Math.min(30000, 500 * 2 ** attempt) * (0.5 + Math.random())
+  return sleep(Math.min(ms, 60000))
+}
+
 async function post(body) {
+  const batch = Array.isArray(body)
   for (let attempt = 0; ; attempt++) {
     requestCount++
     let res
@@ -362,12 +380,15 @@ async function post(body) {
       res = await fetch(RPC_URL, { method: 'POST', headers: { 'content-type': 'application/json', ...RPC_HEADERS }, body: JSON.stringify(body) })
     } catch (e) {
       if (attempt >= 6) throw e
-      await sleep(500 * 2 ** attempt)
+      await backoff(attempt)
       continue
     }
+    // Some providers answer a batch that is too big with 429, 413 or a 5xx: let rpcMany shrink it.
+    if (batch && (res.status === 429 || res.status === 413 || (res.status >= 500 && attempt >= 2)))
+      throw new BatchRejected(`HTTP ${res.status}`)
     if (res.status === 429 || res.status >= 500) {
       if (attempt >= 8) throw new Error(`HTTP ${res.status} from RPC`)
-      await sleep(Math.min(30000, 500 * 2 ** attempt))
+      await backoff(attempt, res)
       continue
     }
     const text = await res.text()
@@ -375,11 +396,13 @@ async function post(body) {
     try {
       json = JSON.parse(text)
     } catch {
+      if (batch) throw new BatchRejected(`non-JSON answer, HTTP ${res.status}`)
       throw new Error(`RPC returned non-JSON (HTTP ${res.status}): ${redact(text.slice(0, 200))}`)
     }
-    const rateLimited = (j) => j && j.error && (j.error.code === 429 || /rate|limit exceeded|too many requests|capacity/i.test(j.error.message || '')) && !/block range|response size|range/i.test(j.error.message || '')
-    if ((Array.isArray(json) ? json.some(rateLimited) : rateLimited(json)) && attempt < 8) {
-      await sleep(Math.min(30000, 500 * 2 ** attempt))
+    if (batch && (!Array.isArray(json) || json.some(rateLimited)))
+      throw new BatchRejected(redact(Array.isArray(json) ? json.find(rateLimited).error.message : json.error?.message || 'not an array'))
+    if (!batch && rateLimited(json) && attempt < 8) {
+      await backoff(attempt, res)
       continue
     }
     return json
@@ -404,45 +427,49 @@ async function rpcMany(calls, label) {
       log(`  ${label}: ${done}/${calls.length}`)
     }
   }
-  for (let i = 0; i < calls.length; i += BATCH) {
+  for (let i = 0, rejected = 0; i < calls.length; ) {
     const slice = calls.slice(i, i + BATCH)
-    if (batchSupported && slice.length > 1) {
+    if (slice.length > 1) {
       const body = slice.map(([method, params], j) => ({ jsonrpc: '2.0', id: i + j, method, params }))
-      const json = await post(body)
-      if (Array.isArray(json)) {
-        const byId = new Map(json.map((r) => [r.id, r]))
-        for (let j = 0; j < slice.length; j++) {
-          const r = byId.get(i + j)
-          results[i + j] = !r ? { error: { message: 'missing in batch response' } } : r.error ? { error: r.error } : { result: r.result }
-        }
-        // retry the ones the provider dropped or rate limited
-        for (let j = 0; j < slice.length; j++) {
-          const r = results[i + j]
-          if (r.error && (r.error.code === 429 || /missing in batch|rate|limit|capacity/i.test(r.error.message || ''))) {
-            try {
-              results[i + j] = { result: await rpc(...slice[j]) }
-            } catch (e) {
-              results[i + j] = { error: e.rpc || { message: String(e.message) } }
-            }
-          }
-        }
-        done += slice.length
-        tick()
+      let json
+      try {
+        json = await post(body)
+      } catch (e) {
+        if (!(e instanceof BatchRejected)) throw e
+        // Use smaller batches for the rest of the run, down to single requests, and retry this slice.
+        BATCH = Math.max(1, Math.floor(BATCH / 2))
+        if (!batchShrinkLogged) log(`  RPC refused a batch (${e.message}); using smaller batches, down to single requests if needed`)
+        batchShrinkLogged = true
+        await backoff(rejected++)
         continue
       }
-      log('  RPC rejected a batch request; falling back to single requests')
-      batchSupported = false
-    }
-    await Promise.all(
-      slice.map(async (c, j) => {
+      rejected = 0
+      const byId = new Map(json.map((r) => [r.id, r]))
+      for (let j = 0; j < slice.length; j++) {
+        const r = byId.get(i + j)
+        results[i + j] = !r ? { error: { message: 'missing in batch response' } } : r.error ? { error: r.error } : { result: r.result }
+      }
+      // retry the ones the provider dropped
+      for (let j = 0; j < slice.length; j++) {
+        if (results[i + j].error?.message !== 'missing in batch response') continue
         try {
-          results[i + j] = { result: await rpc(...c) }
+          results[i + j] = { result: await rpc(...slice[j]) }
         } catch (e) {
           results[i + j] = { error: e.rpc || { message: String(e.message) } }
         }
-      }),
-    )
-    done += slice.length
+      }
+      i += slice.length
+      done += slice.length
+      tick()
+      continue
+    }
+    try {
+      results[i] = { result: await rpc(...slice[0]) }
+    } catch (e) {
+      results[i] = { error: e.rpc || { message: String(e.message) } }
+    }
+    i++
+    done++
     tick()
   }
   return results
