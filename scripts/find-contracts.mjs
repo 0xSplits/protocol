@@ -453,8 +453,9 @@ async function rpcMany(calls, label) {
       log(`  ${label}: ${done}/${calls.length}`)
     }
   }
-  for (let i = 0, rejected = 0; i < calls.length; ) {
-    const slice = calls.slice(i, i + (BATCH > 1 ? BATCH : SINGLE_CONCURRENCY))
+  // cap: a smaller size for retrying a refused slice, so one small refused batch doesn't drop BATCH to 1
+  for (let i = 0, rejected = 0, cap = Infinity; i < calls.length; ) {
+    const slice = calls.slice(i, i + (BATCH > 1 ? Math.min(BATCH, cap) : SINGLE_CONCURRENCY))
     if (BATCH > 1 && slice.length > 1) {
       const body = slice.map(([method, params], j) => ({ jsonrpc: '2.0', id: i + j, method, params }))
       let json
@@ -462,15 +463,17 @@ async function rpcMany(calls, label) {
         json = await post(body)
       } catch (e) {
         if (!(e instanceof BatchRejected)) throw e
-        // Use smaller batches for the rest of the run, down to single requests, and retry this slice.
-        BATCH = Math.max(1, Math.floor(Math.min(BATCH, slice.length) / 2))
+        // Use smaller batches for the rest of the run, down to single requests, and retry this slice smaller.
+        BATCH = Math.max(1, Math.floor(BATCH / 2))
+        cap = Math.max(1, Math.floor(slice.length / 2))
         if (!batchShrinkLogged) log(`  RPC refused a batch (${e.message}); using smaller batches, down to single requests if needed`)
         batchShrinkLogged = true
         await backoff(rejected++, e.res)
         continue
       }
       rejected = 0
-      const byId = new Map(json.map((r) => [r.id, r]))
+      cap = Infinity
+      const byId = new Map(json.filter((r) => r && typeof r === 'object').map((r) => [r.id, r]))
       for (let j = 0; j < slice.length; j++) {
         const r = byId.get(i + j)
         results[i + j] = !r ? { error: { message: 'missing in batch response' } } : r.error ? { error: r.error } : { result: r.result }
@@ -956,23 +959,15 @@ async function scanVesting(c, to) {
 // TransferBatch logs), and the v1 split each one controls (`payoutSplit`), whose recipients are the
 // holders as of its last distribution. Current balances are read later, in liquidHolders, only for
 // the accounts the nested search reaches, since contracts found along the way can hold tokens too.
-async function scanLiquid(c, key, to, ctx) {
+// Transfers are read up to `head`, the latest block, even with --to-block, since balances are read there.
+async function scanLiquid(c, key, to, head, ctx) {
   const logs = await getLogs({ address: c.address, topics: [T.liquidCreated] }, c.deployBlock, to, 'CreateLS1155Clone')
   const list = logs.map((l) => topicAddr(l.topics[1]))
   log(`  ${list.length} liquid splits`)
-  const holders = new Map(list.map((ls) => [ls, new Set()]))
-  for (let i = 0; i < logs.length; i += 100) {
-    const chunk = logs.slice(i, i + 100)
-    const transfers = await getLogs(
-      { address: chunk.map((l) => topicAddr(l.topics[1])), topics: [[T.transferSingle, T.transferBatch]] },
-      Math.min(...chunk.map((l) => parseInt(l.blockNumber, 16))),
-      to,
-      'liquid split token transfers',
-    )
-    for (const l of transfers) holders.get(l.address.toLowerCase())?.add(topicAddr(l.topics[3]))
-  }
+  // Payout splits first, so their rows are labeled even if the transfer scan below fails.
   const res = await rpcMany(list.map((ls) => call(ls, SEL.payoutSplit)), 'payoutSplit()')
   const ok = checkReads(ctx, key, list.map((ls) => ({ contract: ls, type: 'liquidSplit', call: 'payoutSplit()' })), res)
+  const holders = new Map(list.map((ls) => [ls, new Set()]))
   list.forEach((ls, i) => {
     ctx.liquidSplits.push({ address: ls, key, holders: holders.get(ls) })
     if (ok[i]) {
@@ -980,6 +975,16 @@ async function scanLiquid(c, key, to, ctx) {
       ctx.payoutSplitOf.set(ls, resultAddr(res[i]))
     }
   })
+  for (let i = 0; i < logs.length; i += 100) {
+    const chunk = logs.slice(i, i + 100)
+    const transfers = await getLogs(
+      { address: chunk.map((l) => topicAddr(l.topics[1])), topics: [[T.transferSingle, T.transferBatch]] },
+      Math.min(...chunk.map((l) => parseInt(l.blockNumber, 16))),
+      head,
+      'liquid split token transfers',
+    )
+    for (const l of transfers) holders.get(l.address.toLowerCase())?.add(topicAddr(l.topics[3]))
+  }
   return []
 }
 
@@ -988,6 +993,7 @@ async function scanLiquid(c, key, to, ctx) {
 async function liquidHolders(accounts, ctx) {
   const pairs = []
   for (const ls of ctx.liquidSplits) for (const a of accounts) if (ls.holders.has(a)) pairs.push({ ls, account: a })
+  if (!pairs.length) return []
   const res = await rpcMany(
     pairs.map((p) => call(p.ls.address, SEL.balanceOf1155 + pad32(p.account).slice(2) + '0'.repeat(64))),
     'liquid split balances',
@@ -1156,6 +1162,7 @@ function writeScan(opts, out) {
       lines.push(['# warning', w.contract, w.type, w.call, w.warning, w.error, w.tx].map(csvCell).join(','))
     for (const c of out.coverage)
       lines.push(['# coverage', c.contract, c.address, c.fromBlock, c.toBlock, `${c.reads - c.failedReads}/${c.reads} reads ok`, c.complete, c.error].map(csvCell).join(','))
+    if (out.truncatedAtDepth) lines.push(`# truncatedAtDepth,${out.truncatedAtDepth.depth},${out.truncatedAtDepth.contracts}`)
     lines.push(`# complete,${out.complete}`)
     process.stdout.write(lines.join('\n') + '\n')
   } else {
@@ -1174,7 +1181,8 @@ async function main() {
 
   const chainId = parseInt(await rpc('eth_chainId', []), 16)
   if (opts.chainId && opts.chainId !== chainId) die(`--chain-id ${opts.chainId} but the RPC is chain ${chainId}`)
-  const latest = opts.toBlock ?? parseInt(await rpc('eth_blockNumber', []), 16)
+  const head = parseInt(await rpc('eth_blockNumber', []), 16)
+  const latest = opts.toBlock ?? head
   log(`Chain ${chainId}, scanning to block ${latest}, address ${opts.address}`)
 
   const target = opts.address
@@ -1257,7 +1265,7 @@ async function main() {
   }
   for (const [key, c] of all('LiquidSplitFactory')) {
     scan(key, c)
-    jobs.push(guard([key], scanLiquid(c, key, latest, ctx)))
+    jobs.push(guard([key], scanLiquid(c, key, latest, head, ctx)))
   }
   if (!jobs.length) die('no Splits contracts to scan; pass --deployments or --contract')
 
@@ -1282,7 +1290,8 @@ async function main() {
     // Liquid split holders: any account at this level can hold liquid split tokens.
     const fresh = [...frontier.keys()].filter((a) => !balancesRead.has(a))
     fresh.forEach((a) => balancesRead.add(a))
-    if (ctx.liquidSplits.length && fresh.length) edges.push(...(await liquidHolders(fresh, ctx)))
+    if (ctx.liquidSplits.length && fresh.length)
+      edges.push(...(await guard([...new Set(ctx.liquidSplits.map((ls) => ls.key))], liquidHolders(fresh, ctx))))
     const next = new Map()
     for (const e of edges) {
       if (!frontier.has(e.account)) continue
@@ -1312,9 +1321,9 @@ async function main() {
   }
   // --depth stopped the search with contracts whose payers weren't looked for. That doesn't make the
   // scan incomplete: deeper levels are indirect.
-  const truncatedAtDepth = frontier.size ? opts.depth : undefined
-  if (frontier.size)
-    ctx.warnings.push({ warning: `stopped at --depth ${opts.depth}: ${frontier.size} contracts may have payers one level further; raise --depth to follow them` })
+  const truncatedAtDepth = frontier.size && opts.depth > 0 ? { depth: opts.depth, contracts: frontier.size } : undefined
+  if (truncatedAtDepth)
+    log(`Stopped at --depth ${opts.depth}; ${frontier.size} contracts found at that depth may have payers one level further (raise --depth to follow them).`)
 
   const coverage = [...ctx.coverage.values()].map((c) => ({ ...c, complete: c.failedReads === 0 && !c.error }))
   const complete = supported && coverage.every((c) => c.complete)

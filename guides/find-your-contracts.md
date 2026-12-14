@@ -99,7 +99,7 @@ Every result is the current state: a split you were removed from is not listed, 
 | `--depth <n>` | How many levels of nested contracts to follow. Default 1. `0` lists only contracts that name your address. |
 | `--deployments <file>` | A deployments file other than `deployments/<chainId>.json`. |
 | `--contract Name=0x…[@block]` | Add or override a contract, e.g. `--contract SwapperFactory=0xa244…@7778070`. Without `@block`, the script finds the deploy block by binary search with `eth_getCode`. |
-| `--to-block <n>` | Stop at this block instead of the latest. |
+| `--to-block <n>` | Stop at this block instead of the latest. Current state (owners, beneficiaries, liquid split holders and balances) is still read at the latest block. |
 | `--max-range <n>` | Largest block range for one `eth_getLogs` call. Default 20,000,000. |
 | `--batch <n>` | Calls per JSON-RPC batch. Default 50. When the RPC refuses a batch (HTTP 429, a batch-size error), the script waits, honoring `Retry-After`, and halves the batch for the rest of the run, down to single calls. |
 | `--no-trace` | Ethereum mainnet only: don't call `debug_traceTransaction` (see [Ethereum mainnet v1](#ethereum-mainnet-v1-splits)). |
@@ -116,7 +116,7 @@ The scan reads current state with `eth_call`: a swapper's beneficiary, an owner,
 
 `complete` covers errors, not wrong answers: an RPC that silently returns no logs for a range it doesn't have (some pruned or lagging nodes do) looks the same as a range with no contracts. If a result looks thin, compare it with the snapshot or try another RPC.
 
-When the nested search stops at `--depth` with contracts left to follow, the output has `truncatedAtDepth` and a warning. That doesn't make it incomplete; raise `--depth` to go further.
+When the nested search stops at `--depth` with contracts it could still follow, the output has `"truncatedAtDepth": { "depth": 1, "contracts": 3 }` (a `# truncatedAtDepth` line in CSV). This is information, not a warning: every contract the scan read was checked, and only payers further out weren't searched. Raise `--depth` to go further. It's left out with `--depth 0`, where you asked for direct matches only.
 
 A chain with no file in `deployments/` (such as Blast or Holesky) isn't supported: the script prints `"supported": false` with no results and points to the snapshot.
 
