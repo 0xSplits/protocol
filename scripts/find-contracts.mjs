@@ -1111,9 +1111,13 @@ async function snapshotMode(opts) {
   for (const r of results) rows.set(r.chainId, (rows.get(r.chainId) || 0) + 1)
   const deployments = new Map()
   const dir = dirname(deploymentsFile(1))
-  for (const f of readdirSync(dir).filter((f) => /^\d+\.json$/.test(f))) {
-    const json = JSON.parse(readFileSync(join(dir, f), 'utf8'))
-    deployments.set(Number(f.slice(0, -5)), json.name)
+  if (existsSync(dir)) {
+    for (const f of readdirSync(dir).filter((f) => /^\d+\.json$/.test(f))) {
+      const json = JSON.parse(readFileSync(join(dir, f), 'utf8'))
+      deployments.set(Number(f.slice(0, -5)), json.name)
+    }
+  } else {
+    log(`No deployments folder at ${dir}, so this lists only the snapshot's chains and liveScan is null. Clone https://github.com/0xSplits/protocol and run the script from it for the full chain list and the live scan.`)
   }
   const chains = [...new Set([...deployments.keys(), ...chainInfo.keys()])]
     .filter((id) => !opts.chainId || id === opts.chainId)
@@ -1125,7 +1129,7 @@ async function snapshotMode(opts) {
       snapshotBlock: chainInfo.get(chainId)?.indexed_through_block ?? null,
       rows: rows.get(chainId) || 0,
       // whether the live scan can check this chain (Blast and Holesky can't: they have shut down)
-      liveScan: deployments.has(chainId),
+      liveScan: deployments.size ? deployments.has(chainId) : null,
     }))
   const note =
     'Candidates from the indexer snapshot, as of each chain\'s snapshotBlock. Verify each one on the chain before you rely on it. ' +
