@@ -32,14 +32,23 @@ If neither matches, the address is not a split on this chain. It may be another 
 For a v1 split, check it isn't the payout split of a [liquid split](#liquid-split). Those look like normal v1 splits, but their recipients are the token holders at the last distribution. Distributing one through `SplitMain` sends its funds to those old holders, and can't be undone.
 
 ```sh
-CONTROLLER=$(cast call $SPLIT_MAIN "getController(address)(address)" $SPLIT --rpc-url $RPC_URL)
-if [ "$(cast code $CONTROLLER --rpc-url $RPC_URL)" != 0x ] &&
-   [ "$(cast call $CONTROLLER "payoutSplit()(address)" --rpc-url $RPC_URL 2>/dev/null | tr 'A-F' 'a-f')" = "$(echo $SPLIT | tr 'A-F' 'a-f')" ]; then
-  echo "payout split of liquid split $CONTROLLER"
-fi
+LS_CHECK=failed
+CONTROLLER=$(cast call $SPLIT_MAIN "getController(address)(address)" $SPLIT --rpc-url $RPC_URL) &&
+CODE=$(cast code $CONTROLLER --rpc-url $RPC_URL) && {
+  if [ "$CODE" = 0x ]; then LS_CHECK=no
+  elif OUT=$(cast call $CONTROLLER "payoutSplit()(address)" --rpc-url $RPC_URL 2>&1); then
+    if [ "$(echo $OUT | tr 'A-F' 'a-f')" = "$(echo $SPLIT | tr 'A-F' 'a-f')" ]; then LS_CHECK=yes; else LS_CHECK=no; fi
+  elif echo "$OUT" | grep -qi revert; then LS_CHECK=no
+  fi
+}
+echo "payout split of a liquid split: $LS_CHECK (controller $CONTROLLER)"
 ```
 
-If it prints, stop: distribute the liquid split (`LS=$CONTROLLER`) with its own `distributeFunds` instead. The snapshot marks these splits with `parent=liquidSplit`, and `scripts/find-contracts.mjs` with `payoutSplitOf`.
+- **`yes`:** stop. Distribute the liquid split (`LS=$CONTROLLER`) with its own `distributeFunds` instead.
+- **`no`:** a normal v1 split. Carry on.
+- **`failed`, or nothing printed:** an RPC call failed, so the check didn't run. Run it again. Don't distribute until it prints `yes` or `no`.
+
+The snapshot marks these splits with `parent=liquidSplit`, and `scripts/find-contracts.mjs` with `payoutSplitOf`.
 
 ## Read a split
 
@@ -268,7 +277,7 @@ A v2.0 or v2.1 pull split can fail the first time it distributes mainnet USDT or
   cast send $SPLIT "depositToWarehouse(address,uint256)" $TOKEN $(echo "$AMOUNT - 1" | bc) --rpc-url $RPC_URL --account my-wallet
   ```
 
-  The deposit uses about 2.7 million gas. Show the user the cost before they send it.
+  If `AMOUNT` is 0 or 1 there is nothing to deposit. The deposit uses about 2.7 million gas. Show the user the cost before they send it.
 - **v2.0:** only the owner can fix it, by approving the Warehouse from the split. Then anyone can distribute:
 
   ```sh
@@ -341,7 +350,7 @@ The holders' shares are credited in `SplitMain`, like any v1 split; they then [w
 
 A split's recipient can be another split, or another Splits contract. Pay out the outer contract first, then the inner one. What the inner contract got decides what comes in between:
 
-- **Tokens, sent to its address.** Push splits, a waterfall's `waterfallFunds`, pass-through wallets and vesting releases send tokens. Pay out the inner contract next. One exception: a push split credits a recipient's native-token share in the Warehouse when the recipient can't receive it ([v2 distribute](#v2-1)).
+- **Tokens, sent to its address.** Push splits, a waterfall's `waterfallFunds`, pass-through wallets and vesting releases send tokens. Pay out the inner contract next. One exception: a push split credits a recipient's native-token share in the Warehouse when the recipient can't receive it ([v2 distribute](#v2-1)). Withdraw that credit to the recipient first ([withdraw.md](withdraw.md)), then pay it out.
 - **A credit its own distribute picks up.** A v1 split inside a v1 split is credited in `SplitMain`, and a v2 split inside a v2 pull split in the Warehouse. Distributing the inner split includes that credit. Nothing else to do.
 - **Any other credit.** A v1 split credits every recipient in `SplitMain`, and a pull split in the Warehouse; a waterfall's pull flow holds balances in the waterfall. No other inner contract can reach it: withdraw it to the inner contract's address first (`SplitMain.withdraw`, `SplitsWarehouse.withdraw` or the waterfall's `withdraw`; anyone can call them, see [withdraw.md](withdraw.md)), then pay it out. This covers a v2 split inside a v1 split, a v1 split inside a pull split, and a swapper, waterfall, pass-through wallet or vesting module paid by a v1 or pull split.
 

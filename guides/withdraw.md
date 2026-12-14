@@ -12,11 +12,12 @@ DEPLOYMENTS=deployments/$(cast chain-id --rpc-url $RPC_URL).json
 WAREHOUSE=$(jq -r '.contracts.SplitsWarehouse.address' $DEPLOYMENTS)
 SPLIT_MAIN=$(jq -r '.contracts.SplitMain.address' $DEPLOYMENTS)
 NATIVE=0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE    # the native token in the Warehouse, on every chain (never 0x0)
-[ "$WAREHOUSE" = null ] && echo "No SplitsWarehouse on this chain: no v2 balances to withdraw"
-[ "$SPLIT_MAIN" = null ] && echo "No SplitMain on this chain: no v1 balances to withdraw"
+[ -f "$DEPLOYMENTS" ] || echo "No $DEPLOYMENTS: run this from the repo root, or the chain isn't supported"
+[ "${WAREHOUSE:-null}" = null ] && echo "No SplitsWarehouse on this chain: no v2 balances to withdraw"
+[ "${SPLIT_MAIN:-null}" = null ] && echo "No SplitMain on this chain: no v1 balances to withdraw"
 ```
 
-If either line prints, skip that version's steps on this chain.
+If the first line prints, stop and fix that first. If one of the others prints, skip that version's steps on this chain.
 
 ## Three addresses
 
