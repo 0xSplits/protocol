@@ -17,7 +17,7 @@ Source: [splits-liquid](https://github.com/0xSplits/splits-liquid/tree/master/sr
 
 ### The accounts list
 
-`accounts` must be **every current holder** of token id `0`, **sorted ascending**, with no duplicates and no zero-balance addresses. `SplitMain` rejects anything else, because the allocations must sum to exactly 100%. Build the list from the contract's `TransferSingle` and `TransferBatch` events, then keep addresses whose `balanceOf(holder, 0)` is above 0.
+`accounts` must be **every current holder** of token id `0`, **sorted ascending**, with no duplicates and no zero-balance addresses. `SplitMain` rejects anything else, because the allocations must sum to exactly 100%. [splits.md](../guides/splits.md#liquid-split) builds it and checks it. Distribute through the liquid split only: its `payoutSplit` holds the holders from the last distribution.
 
 Because `SplitMain` needs at least 2 recipients, a liquid split can't distribute while a single address holds all 1,000 tokens.
 

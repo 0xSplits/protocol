@@ -38,13 +38,13 @@ If the account is a multisig such as a Safe, `cast send` can't sign for it. Use 
 
 ## Before every transaction
 
-1. **Simulate it.** Run the same call with `cast call --from $ME` first. It executes against current chain state without sending anything, and reverts with the same error the real transaction would.
+1. **Simulate it from the real sender.** Run the same call with `cast call --from <sender>` first, where the sender is the address that will sign: often `$ME`, or the Safe. It executes against current chain state without sending anything, and reverts with the same error the real transaction would.
 2. **Preview what it moves.** A successful simulation often prints only `0x`. Add `--trace` to the same `cast call` to see every internal call and event, including each token transfer and amount (`| grep emit` keeps just the events). Event names decode only if cast can look up their signatures; otherwise read the raw topics.
 
-   For a full dry run, send the real transaction to a local fork and check balances and the receipt afterwards. Nothing leaves your machine:
+   For a full dry run, or a route of several transactions where each depends on the last, send them in order to a local fork and check balances and receipts afterwards. Nothing leaves your machine:
 
    ```sh
-   anvil --fork-url $RPC_URL > /dev/null 2>&1 & ANVIL=$!
+   anvil --fork-url $RPC_URL --fork-block-number $(cast block-number --rpc-url $RPC_URL) > /dev/null 2>&1 & ANVIL=$!
    until cast chain-id --rpc-url http://localhost:8545 > /dev/null 2>&1; do sleep 1; done
    cast rpc anvil_impersonateAccount $ME --rpc-url http://localhost:8545
    cast send <same arguments> --from $ME --unlocked --rpc-url http://localhost:8545
@@ -52,9 +52,12 @@ If the account is a multisig such as a Safe, `cast send` can't sign for it. Use 
    ```
 
    If `$ME` has no ETH for gas, `cast rpc anvil_setBalance $ME 0xDE0B6B3A7640000 --rpc-url http://localhost:8545` gives it 1 ETH on the fork.
+
+   Pinning the block with `--fork-block-number` keeps the fork consistent. The fork reads state from your RPC as it goes, so use one that serves archive data; free public endpoints often stop partway. Errors such as `block not found`, `missing trie node`, a timeout or an HTTP error come from the RPC or the fork, not the contract: they say nothing about whether the transaction would succeed.
 3. **Check the chain.** Contract addresses are the same on many chains, so a transaction meant for one chain will often succeed on another. Confirm `cast chain-id --rpc-url $RPC_URL` before sending.
 4. **Check every address.** Take contract addresses from [`../deployments`](../deployments) or from the user, and check there is code with `cast code`. For a token, get the address from the user or the token issuer's official docs, then confirm it with `cast call $TOKEN "symbol()(string)"` and `cast call $TOKEN "decimals()(uint8)"`.
 5. **Check token amounts are in base units.** `cast` takes raw integers: 1 USDC is `1000000` (6 decimals), 1 ETH is `1000000000000000000`. Use the token's `decimals()`; `cast to-unit` and `cast parse-units` convert.
+6. **Check the result.** After sending, confirm `cast receipt $TX status --rpc-url $RPC_URL` prints `1 (success)`, and read the balances you expected to change. Do this before the next transaction in a route.
 
 ## Conventions used in these guides
 

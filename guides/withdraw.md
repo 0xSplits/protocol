@@ -1,6 +1,6 @@
 # Withdraw
 
-When a pull split (v2) or any v1 split is distributed, each recipient's share is credited to them rather than sent: in the v2 `SplitsWarehouse`, or in v1 `SplitMain`. This guide finds those balances and withdraws them. Push splits (v2) send shares straight to recipients, so there is usually nothing to withdraw from them.
+When a pull split (v2) or any v1 split is distributed, each recipient's share is credited to them rather than sent: in the v2 `SplitsWarehouse`, or in v1 `SplitMain`. This guide finds those balances and withdraws them. Push splits (v2) send shares straight to recipients, so there is usually nothing to withdraw from them: only native-token shares a recipient couldn't receive, which are credited in the Warehouse.
 
 A split's balance isn't yours until it has been distributed. If a split you receive from still holds funds, [distribute it](splits.md#distribute) first.
 
@@ -12,7 +12,11 @@ DEPLOYMENTS=deployments/$(cast chain-id --rpc-url $RPC_URL).json
 WAREHOUSE=$(jq -r '.contracts.SplitsWarehouse.address' $DEPLOYMENTS)
 SPLIT_MAIN=$(jq -r '.contracts.SplitMain.address' $DEPLOYMENTS)
 NATIVE=0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE    # the native token in the Warehouse, on every chain (never 0x0)
+[ "$WAREHOUSE" = null ] && echo "No SplitsWarehouse on this chain: no v2 balances to withdraw"
+[ "$SPLIT_MAIN" = null ] && echo "No SplitMain on this chain: no v1 balances to withdraw"
 ```
+
+If either line prints, skip that version's steps on this chain.
 
 ## Three addresses
 
@@ -68,7 +72,7 @@ Chunk the block range if your provider limits `eth_getLogs` (see [find-your-cont
 `SplitMain` has no event that names a recipient when it credits them, so there's no single scan for an account's balances. Try these in order, cheapest first:
 
 1. **ETH.** `getETHBalance` covers it; no token list needed.
-2. **Tokens the user names.** Get each address from the user or the token issuer's official docs, and confirm it with `cast call $TOKEN "symbol()(string)"` and `cast call $TOKEN "decimals()(uint8)"`.
+2. **Tokens the user names.** Get each address from the user or the token issuer's official docs, and [check it](README.md#before-every-transaction).
 3. **Tokens distributed by the splits the account receives from today** (below).
 4. **Every token `SplitMain` has ever distributed**, if a credit could be missing from the first three: [scan every distribution](#every-token-splitmain-has-distributed).
 
@@ -107,7 +111,7 @@ while read -r T; do
 done
 ```
 
-It prints only tokens with something to withdraw. It is slower than the other steps, so try those first. On Ethereum mainnet it reads about 14,000 logs (10 MB of JSON) and checks about 340 tokens, one `eth_call` each: under 3 minutes on Alchemy with `STEP=2000000`. On smaller chains it takes seconds. Expect spam tokens in the output; confirm each token's `symbol()` before withdrawing it.
+It prints only tokens with something to withdraw. It is slower than the other steps, so try those first. On Ethereum mainnet it reads about 14,000 logs (10 MB of JSON) and checks about 340 tokens, one `eth_call` each: under 3 minutes on Alchemy with `STEP=2000000`. On smaller chains it takes seconds. Expect spam tokens in the output; [check each token](README.md#before-every-transaction) before withdrawing it.
 
 ## Withdraw
 
@@ -145,8 +149,13 @@ for TOKEN in "${TOKENS[@]}"; do
   fi
 done
 TOKEN_LIST="[$(IFS=,; echo "${OK_TOKENS[*]}")]"; AMOUNT_LIST="[$(IFS=,; echo "${OK_AMOUNTS[*]}")]"
-WITHDRAWER=$ACCOUNT
+[ ${#OK_TOKENS[@]} = 0 ] && echo "nothing to withdraw"
+```
 
+If it prints `nothing to withdraw`, stop there. Otherwise simulate the batch, then send it:
+
+```sh
+WITHDRAWER=$ACCOUNT
 cast call $WAREHOUSE "withdraw(address,address[],uint256[],address)" $ACCOUNT "$TOKEN_LIST" "$AMOUNT_LIST" $WITHDRAWER --from $ME --rpc-url $RPC_URL    # simulate
 cast send $WAREHOUSE "withdraw(address,address[],uint256[],address)" $ACCOUNT "$TOKEN_LIST" "$AMOUNT_LIST" $WITHDRAWER --rpc-url $RPC_URL --account my-wallet
 ```
@@ -178,10 +187,10 @@ TOKENS=(0x... 0x...)
 WITHDRAW_ETH=0
 ETH_BAL=$(cast call $SPLIT_MAIN "getETHBalance(address)(uint256)" $ACCOUNT --rpc-url $RPC_URL | cut -d' ' -f1)
 if [ "$ETH_BAL" != 0 ] && [ "$ETH_BAL" != 1 ]; then
-  if cast call $SPLIT_MAIN "withdraw(address,uint256,address[])" $ACCOUNT 1 "[]" --from $ME --rpc-url $RPC_URL > /dev/null 2>&1; then
+  if ERR=$(cast call $SPLIT_MAIN "withdraw(address,uint256,address[])" $ACCOUNT 1 "[]" --from $ME --rpc-url $RPC_URL 2>&1); then
     WITHDRAW_ETH=1; echo "ok   ETH $ETH_BAL"
   else
-    echo "FAIL ETH $ETH_BAL"
+    echo "FAIL ETH $ETH_BAL: $(echo "$ERR" | tail -1)"
   fi
 fi
 
@@ -196,7 +205,12 @@ for TOKEN in "${TOKENS[@]}"; do
   fi
 done
 TOKEN_LIST="[$(IFS=,; echo "${OK_TOKENS[*]}")]"
+[ $WITHDRAW_ETH = 0 ] && [ ${#OK_TOKENS[@]} = 0 ] && echo "nothing to withdraw"
+```
 
+If it prints `nothing to withdraw`, stop there. Otherwise simulate, then send:
+
+```sh
 cast call $SPLIT_MAIN "withdraw(address,uint256,address[])" $ACCOUNT $WITHDRAW_ETH "$TOKEN_LIST" --from $ME --rpc-url $RPC_URL    # simulate
 cast send $SPLIT_MAIN "withdraw(address,uint256,address[])" $ACCOUNT $WITHDRAW_ETH "$TOKEN_LIST" --rpc-url $RPC_URL --account my-wallet
 ```

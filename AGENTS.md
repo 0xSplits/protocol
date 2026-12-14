@@ -28,27 +28,20 @@ Contract source is linked from [README.md](README.md#contracts). When the docs a
 
 ## Runbooks
 
-Every payout and withdrawal goes through the same steps, one transaction at a time:
-
-1. **Read live state** from the chain: what the contract is, its configuration, its balances. A snapshot or an earlier answer is only a starting point.
-2. **Prepare** the chain, the target contract, the calldata, and the amount you expect each address to receive.
-3. **Simulate from the actual sender** with `cast call --from <sender>`. For a route of several transactions, run them in order on an [anvil fork](guides/README.md#before-every-transaction).
-4. **Get the user's approval** for that exact transaction (see [Rules for transactions](#rules-for-transactions)).
-5. **Send** it from the user's wallet or Safe. Signing stays with the user: for a Safe or other multisig, hand over the calldata.
-6. **Verify** the receipt's status and events, and read the balances again. Then move to the next step of the route.
+A payout or withdrawal is one or more transactions. For each one: read the live state from the chain (a snapshot or an earlier answer is only a starting point), prepare the target, calldata and the amount you expect each address to receive, then follow [Before every transaction](guides/README.md#before-every-transaction) and the [rules for transactions](#rules-for-transactions) below.
 
 ### Pay out a contract
 
 Start from the chain, the contract and the token. First work out what the contract is: [splits.md](guides/splits.md#which-version-is-it) for a split, or the `type` from `scripts/find-contracts.mjs`. If you can't tell, stop and report it as unknown. Then:
 
 - **Split, v1 or v2:** rebuild the recipients and check them against the onchain hash, then distribute ([splits.md](guides/splits.md#distribute)). A v1 or pull split leaves credits to [withdraw](guides/withdraw.md).
-- **Liquid split:** list every current holder and check they add up to the full supply, then call the liquid split's `distributeFunds`, not `SplitMain` on its underlying split, whose recipients are the holders at the last distribution ([splits.md](guides/splits.md#liquid-split)). Holders then withdraw from `SplitMain`.
+- **Liquid split, or its payout split:** distribute through the liquid split, never through `SplitMain` on its payout split ([splits.md](guides/splits.md#liquid-split)). Holders then withdraw from `SplitMain`.
 - **Pass-through wallet, or diversifier:** pass the tokens through ([pass-through-wallet.md](guides/pass-through-wallet.md#pass-funds-through)), then distribute the split it forwards to. In a diversifier that is a v1 split, so each swapper's share is credited in `SplitMain`: [withdraw it](guides/withdraw.md) to the swapper (anyone can), then [forward or trade](guides/swapper.md#if-nothing-is-being-swapped) through the swapper.
-- **Waterfall, or recoup:** run `waterfallFunds` ([waterfall.md](guides/waterfall.md#pay-out)). If anyone has used the pull flow, recipients have balances held in the waterfall: [check and withdraw them](guides/waterfall.md#if-a-recipient-cant-receive-pull-flow). Then distribute the splits it paid; a recoup's tranches are v1 splits.
+- **Waterfall, or recoup:** run `waterfallFunds` ([waterfall.md](guides/waterfall.md#pay-out)). If anyone has used the pull flow, recipients have balances held in the waterfall: [check and withdraw them](guides/waterfall.md#if-a-recipient-cant-receive-pull-flow). Then pay out whatever it paid: a recoup tranche with several recipients is a v1 split, and a tranche with one recipient is that address itself.
 - **Vesting:** release the streams that have something vested ([vesting.md](guides/vesting.md#release-vested-funds)). Starting a new stream for waiting funds is a separate action: do it only if the user asks.
 - **Swapper:** see [swapper.md](guides/swapper.md#if-nothing-is-being-swapped). Forwarding, trading and owner recovery have different requirements.
 
-On a route through several contracts, check after each hop whether the next contract received the tokens or only a credit. A push split, waterfall push, pass-through wallet or vesting release sends tokens: pay out the next contract. A v1 split, a pull split or a waterfall's pull flow leaves a credit. A v1 split inside a v1 split, or a v2 split inside a v2 pull split, picks its credit up when you distribute it. Any other credit has to be withdrawn to the next contract first ([nested splits](guides/splits.md#nested-splits)).
+On a route through several contracts, check after each hop whether the next contract received tokens or a credit that has to be withdrawn first: see [nested splits](guides/splits.md#nested-splits).
 
 ### Withdraw
 
@@ -60,11 +53,12 @@ Follow [withdraw.md](guides/withdraw.md):
 
 ## Rules for transactions
 
-Follow [Before every transaction](guides/README.md#before-every-transaction) in the guides: simulate first, check the chain, use base units. On top of that:
+These come on top of [Before every transaction](guides/README.md#before-every-transaction):
 
-1. **If a simulation reverts, stop and work out why.** Don't retry with different arguments until something passes.
+1. **If a simulation reverts, stop and work out why.** Don't retry with different arguments until something passes. An RPC or fork error is not a revert: fix the connection and run it again.
 2. **Show the user exactly what will be sent before they sign:** chain, contract, function, arguments, and what moves to whom, in human units. Get an explicit yes for each transaction.
-3. **Don't use addresses from memory.** Splits contract addresses come from `deployments/`. Other addresses, such as tokens or recipients, come from the user or an official source. Check that a contract address has code (`cast code`), and that a token's `symbol()` and `decimals()` are what you expect, before using it.
+3. **Signing stays with the user.** They send from their own wallet or Safe; for a multisig, hand over the calldata.
+4. **Don't use addresses from memory.** Splits contract addresses come from `deployments/`. Other addresses, such as tokens or recipients, come from the user or an official source.
 
 ## Good habits
 
