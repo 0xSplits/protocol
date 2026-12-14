@@ -403,7 +403,13 @@ cast code $LS --rpc-url $RPC_URL | cast selectors | grep -E '0xd3561ecd|0xdca7a9
 - **ERC-1155, with `distributeFunds(address,address[],address)` (`0xd3561ecd`).** The same interface as a factory clone, so use the [recipe above](#liquid-split) with two changes. Take transfer events from the liquid split's own deployment block, not the factory's. And weigh each holder with `scaledPercentBalanceOf(holder)(uint32)` in place of `balanceOf(holder, 0)`: the weights must add up to exactly 1000000, since some of these don't use 1,000 units of token id 0.
 - **ERC-20, with `distributeFunds(address,address[])` (`0xdca7a907`).** Shares are an ERC-20 token, and `distributeFunds(token, accounts)` takes no distributor address. Take the candidates from the contract's own `Transfer(address indexed from, address indexed to, uint256 value)` events since its deployment block (`.topics[2]` is the receiver), keep those with a nonzero `scaledPercentBalanceOf`, and check the weights add up to exactly 1000000.
 
-For either kind, if the weights don't add up to 1000000, or the code matches neither selector, stop and report it: read the verified source on the chain's block explorer before building any other call. Simulate on a fork as for Chaos.
+The simulation you run before sending tells you when this path can't distribute one. These reverts all mean stop and report it:
+
+- `DistributionWhileFunding()` (`0x8b3e7d2b`): distribution is locked while its raise is open.
+- `InvalidSplit__TooFewAccounts`: there is only one holder, and `SplitMain` needs at least two accounts.
+- `InvalidAllocationsSum` with a complete holder list: the weights don't round to exactly 1,000,000.
+
+For either kind, if the weights don't add up to 1000000, or the code matches neither selector, stop and report it too: read the verified source on the chain's block explorer before building any other call. Simulate on a fork as for Chaos.
 
 <details>
 <summary>The 60 others in the snapshot, by kind</summary>
