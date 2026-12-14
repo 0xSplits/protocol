@@ -239,6 +239,8 @@ Nothing onchain lists the ERC20s a split holds. Run [the `Transfer` scan](README
 
 ## Distribute
 
+Nothing distributes a split on its own. Splits used to run a bot that distributed splits; it is turned off. A distributor fee gives other people a reason to distribute, but nobody has to, so if funds are sitting in a split, distribute it yourself.
+
 Anyone can distribute any split; the funds always go to the recipients. The split's distributor fee, if any, goes to the address you pass as the distributor, so pass your own. Simulate with `cast call --from $ME`, then send the same arguments with `cast send`.
 
 Before you send, check:
