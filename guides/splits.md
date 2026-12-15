@@ -8,6 +8,7 @@ Run these from the repo root, in bash or zsh, with `jq` installed.
 export SPLIT=0x...    # the split's address
 DEPLOYMENTS=deployments/$(cast chain-id --rpc-url $RPC_URL).json
 SPLIT_MAIN=$(jq -r '.contracts.SplitMain.address' $DEPLOYMENTS)
+WAREHOUSE=$(jq -r '.contracts.SplitsWarehouse.address' $DEPLOYMENTS)
 ```
 
 ## Which version is it?
@@ -233,9 +234,26 @@ cast call $SPLIT "getSplitBalance(address)(uint256,uint256)" $TOKEN --rpc-url $R
 
 The first number is the balance in the split's own wallet, the second its balance in the Warehouse. The next distribute splits both, less 1 unit of each. A small balance after a distribution is what was left behind, not new funds: the 1 unit kept for gas, plus any remainder from rounding each recipient's share down.
 
+#### The other ledger
+
+A split can also be credited in the other version's ledger: a v2 split that receives from a v1 split is credited in `SplitMain`, and a v1 split that receives from a pull split is credited in the Warehouse. The calls above don't see that credit, and neither does the split's distribute. Before you say a split has nothing to distribute, check the other ledger too:
+
+```sh
+# $TOKEN: 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE for the native token in the Warehouse, never 0x0
+
+# a v2 split: its credit in SplitMain
+cast call $SPLIT_MAIN "getETHBalance(address)(uint256)" $SPLIT --rpc-url $RPC_URL
+cast call $SPLIT_MAIN "getERC20Balance(address,address)(uint256)" $SPLIT $TOKEN --rpc-url $RPC_URL
+
+# a v1 split: its credit in the Warehouse
+cast call $WAREHOUSE "balanceOf(address,uint256)(uint256)" $SPLIT $(cast to-dec $TOKEN) --rpc-url $RPC_URL
+```
+
+A balance of 0 or 1 means no credit. Otherwise, [withdraw](withdraw.md#if-the-account-is-a-split) it to the split (anyone can), read the balances above again, then distribute. Leave a credit in the split's own ledger where it is: its distribute already includes it.
+
 ### Which tokens?
 
-Nothing onchain lists the ERC20s a split holds. Run [the `Transfer` scan](README.md#which-erc20s-does-an-address-hold) with `ADDR=$SPLIT`, and `CREATED_BY` set to `SplitMain` for a v1 split or to the factory's key from [Which version is it?](#which-version-is-it) for a v2 split. Check the tokens you care about with the balance calls above. Funds credited to the split by another split don't appear here: for v2, scan the Warehouse instead (see [withdraw.md](withdraw.md#which-tokens), with `ACCOUNT=$SPLIT`); for v1, see the `DistributeERC20` approach in the same section.
+Nothing onchain lists the ERC20s a split holds. Run [the `Transfer` scan](README.md#which-erc20s-does-an-address-hold) with `ADDR=$SPLIT`, and `CREATED_BY` set to `SplitMain` for a v1 split or to the factory's key from [Which version is it?](#which-version-is-it) for a v2 split. Check the tokens you care about with the balance calls above. Funds credited to the split by another split don't appear here. Find them with the recipes in [withdraw.md](withdraw.md#which-tokens) for both ledgers, with `ACCOUNT` set to this split: the Warehouse scan, and the `SplitMain` steps. The `SplitMain` steps use `$SPLIT` for each split that pays the account, so first set `ACCOUNT=$SPLIT`, then set `SPLIT` to each paying split in turn. A v2 split can be credited in `SplitMain` and a v1 split in the Warehouse ([the other ledger](#the-other-ledger)).
 
 ## Distribute
 
@@ -249,6 +267,7 @@ Before you send, check:
 2. **The recipients match the onchain hash** ([Read a split](#read-a-split)). Pass them exactly as read, in the same order.
 3. **A v2 split isn't paused**, or the sender is its owner: `cast call $SPLIT "paused()(bool)"`. A paused split can only be distributed by its owner. If that isn't the user, stop and say so.
 4. **The token isn't stuck by the [USDT problem](#usdt-in-older-pull-splits)**, for a v2.0 or v2.1 pull split.
+5. **Nothing is waiting in [the other ledger](#the-other-ledger)**: `SplitMain` for a v2 split, the Warehouse for a v1 split. Withdraw any credit there to the split first, so this distribute includes it.
 
 ### v2
 
@@ -284,7 +303,6 @@ A v2.0 or v2.1 pull split can fail the first time it distributes mainnet USDT or
 
   ```sh
   OWNER=$(cast call $SPLIT "owner()(address)" --rpc-url $RPC_URL)    # 0x0: nobody can fix it
-  WAREHOUSE=$(jq -r '.contracts.SplitsWarehouse.address' $DEPLOYMENTS)
   CALLS="[($TOKEN,0,$(cast calldata 'approve(address,uint256)' $WAREHOUSE $(cast max-uint)))]"
   cast call $SPLIT "execCalls((address,uint256,bytes)[])" "$CALLS" --from $OWNER --rpc-url $RPC_URL    # simulate
   cast send $SPLIT "execCalls((address,uint256,bytes)[])" "$CALLS" --rpc-url $RPC_URL --account owner-wallet
@@ -431,7 +449,7 @@ A split's recipient can be another split, or another Splits contract. Pay out th
 
 - **Tokens, sent to its address.** Push splits, a waterfall's `waterfallFunds`, pass-through wallets and vesting releases send tokens. Pay out the inner contract next. One exception: a push split credits a recipient's native-token share in the Warehouse when the recipient can't receive it ([v2 distribute](#v2-1)). Withdraw that credit to the recipient first ([withdraw.md](withdraw.md)), then pay it out.
 - **A credit its own distribute picks up.** A v1 split inside a v1 split is credited in `SplitMain`, and a v2 split inside a v2 pull split in the Warehouse. Distributing the inner split includes that credit. Nothing else to do.
-- **Any other credit.** A v1 split credits every recipient in `SplitMain`, and a pull split in the Warehouse; a waterfall's pull flow holds balances in the waterfall. No other inner contract can reach it: withdraw it to the inner contract's address first (`SplitMain.withdraw`, `SplitsWarehouse.withdraw` or the waterfall's `withdraw`; anyone can call them, see [withdraw.md](withdraw.md)), then pay it out. This covers a v2 split inside a v1 split, a v1 split inside a pull split, and a swapper, waterfall, pass-through wallet or vesting module paid by a v1 or pull split.
+- **Any other credit.** A v1 split credits every recipient in `SplitMain`, and a pull split in the Warehouse; a waterfall's pull flow holds balances in the waterfall. No other inner contract can reach it: withdraw it to the inner contract's address first (`SplitMain.withdraw`, `SplitsWarehouse.withdraw` or the waterfall's `withdraw`; anyone can call them, see [withdraw.md](withdraw.md)), then pay it out. This covers a swapper, waterfall, pass-through wallet or vesting module paid by a v1 or pull split, and a split paid by the other version: see [the other ledger](#the-other-ledger).
 
 ## Create a split
 
