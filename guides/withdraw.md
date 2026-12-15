@@ -49,22 +49,34 @@ In both, a balance of `1` means nothing to withdraw: withdrawals leave 1 unit be
 
 ## Which tokens?
 
+Each recipe below prints a `TOKEN BALANCE` line per token, and an `UNCHECKED` line for anything it couldn't read: a log scan, a balance, or a scan that found nothing at all (some RPCs answer `[]` for a range they can't serve). Any `UNCHECKED` line means the list isn't complete. Report it, and rerun or try another RPC. Never tell the user there's nothing to withdraw while anything is unchecked.
+
 ### v2
 
 Every credit in the Warehouse emits a `Transfer` event with the account as the indexed `receiver`, so you can list every token it has ever been credited:
 
 ```sh
 FROM=$(jq -r '.contracts.SplitsWarehouse.deployBlock' $DEPLOYMENTS)
-cast logs --json --address $WAREHOUSE --from-block $FROM \
-  "Transfer(address caller, address indexed sender, address indexed receiver, uint256 indexed id, uint256 amount)" "" "" $ACCOUNT \
-  --rpc-url $RPC_URL | jq -r '[.[].topics[3]] | unique | .[]' |
-while read -r ID; do
-  TOKEN=$(cast parse-bytes32-address $ID)
-  echo "$TOKEN $(cast call $WAREHOUSE "balanceOf(address,uint256)(uint256)" $ACCOUNT $(cast to-dec $ID) --rpc-url $RPC_URL)"
-done
+if ! LOGS=$(cast logs --json --address $WAREHOUSE --from-block $FROM \
+    "Transfer(address caller, address indexed sender, address indexed receiver, uint256 indexed id, uint256 amount)" "" "" $ACCOUNT \
+    --rpc-url $RPC_URL); then
+  echo "UNCHECKED: the Warehouse Transfer logs couldn't be read"
+elif [ "$(echo "$LOGS" | jq length)" = 0 ]; then
+  echo "UNCHECKED: no credits found, but an RPC can answer [] for a range it can't serve; confirm on another RPC before saying there's nothing to withdraw"
+else
+  echo "$LOGS" | jq -r '[.[].topics[3]] | unique | .[]' |
+  while read -r ID; do
+    TOKEN=$(cast parse-bytes32-address $ID)
+    if OUT=$(cast call $WAREHOUSE "balanceOf(address,uint256)(uint256)" $ACCOUNT $(cast to-dec $ID) --rpc-url $RPC_URL); then
+      echo "$TOKEN ${OUT%% *}"
+    else
+      echo "UNCHECKED $TOKEN: balance read failed"
+    fi
+  done
+fi
 ```
 
-Chunk the block range if your provider limits `eth_getLogs` (see [find-your-contracts.md](find-your-contracts.md)).
+If your provider limits `eth_getLogs` ranges, read the logs with the [`getlogs` function](find-your-contracts.md#scan-logs-in-chunks) instead, as the [fallback below](#every-token-splitmain-has-distributed) does. It prints one log per line rather than a JSON array, so three things change: `LOGS=$(getlogs $FROM $(cast block-number --rpc-url $RPC_URL) --address $WAREHOUSE "Transfer(...)" "" "" $ACCOUNT)` in place of `cast logs`, `[ -z "$LOGS" ]` as the empty test, and `jq -rs '[.[].topics[3]] | unique | .[]'` (with `-s`) to list the ids.
 
 `cast logs` matches the values after the signature to the event's parameters in order, indexed or not, and `""` means any value. Here the two `""` stand for `caller` and `sender`, so `$ACCOUNT` filters on `receiver`. Leaving one out filters on the wrong field and returns the wrong logs without an error.
 
@@ -81,13 +93,23 @@ Tokens a split has distributed:
 
 ```sh
 FROM=$(jq -r '.contracts.SplitMain.deployBlock' $DEPLOYMENTS)
-cast logs --json --address $SPLIT_MAIN --from-block $FROM \
-  "DistributeERC20(address indexed split, address indexed token, uint256 amount, address indexed distributorAddress)" $SPLIT \
-  --rpc-url $RPC_URL | jq -r '.[].topics[2]' | sort -u |
-while read -r T; do
-  TOKEN=$(cast parse-bytes32-address $T)
-  echo "$TOKEN $(cast call $SPLIT_MAIN "getERC20Balance(address,address)(uint256)" $ACCOUNT $TOKEN --rpc-url $RPC_URL)"
-done
+if ! LOGS=$(cast logs --json --address $SPLIT_MAIN --from-block $FROM \
+    "DistributeERC20(address indexed split, address indexed token, uint256 amount, address indexed distributorAddress)" $SPLIT \
+    --rpc-url $RPC_URL); then
+  echo "UNCHECKED: the DistributeERC20 logs of $SPLIT couldn't be read"
+elif [ "$(echo "$LOGS" | jq length)" = 0 ]; then
+  echo "UNCHECKED: no credits found, but an RPC can answer [] for a range it can't serve; confirm on another RPC before saying there's nothing to withdraw"
+else
+  echo "$LOGS" | jq -r '.[].topics[2]' | sort -u |
+  while read -r T; do
+    TOKEN=$(cast parse-bytes32-address $T)
+    if OUT=$(cast call $SPLIT_MAIN "getERC20Balance(address,address)(uint256)" $ACCOUNT $TOKEN --rpc-url $RPC_URL); then
+      echo "$TOKEN ${OUT%% *}"
+    else
+      echo "UNCHECKED $TOKEN: balance read failed"
+    fi
+  done
+fi
 ```
 
 Run it for each split the account receives from (see [find-your-contracts.md](find-your-contracts.md)). Two more sources:
@@ -102,17 +124,27 @@ The steps above miss a token that was credited by a split the account has since 
 ```sh
 FROM=$(jq -r '.contracts.SplitMain.deployBlock' $DEPLOYMENTS)
 TO=$(cast block-number --rpc-url $RPC_URL)
-getlogs $FROM $TO --address $SPLIT_MAIN \
-  "DistributeERC20(address indexed split, address indexed token, uint256 amount, address indexed distributorAddress)" |
-  jq -r '.topics[2]' | sort -u |
-while read -r T; do
-  TOKEN=$(cast parse-bytes32-address $T)
-  BAL=$(cast call $SPLIT_MAIN "getERC20Balance(address,address)(uint256)" $ACCOUNT $TOKEN --rpc-url $RPC_URL | cut -d' ' -f1)
-  case $BAL in ''|0|1) ;; *) echo "$TOKEN $BAL" ;; esac
-done
+if ! LOGS=$(getlogs $FROM $TO --address $SPLIT_MAIN \
+    "DistributeERC20(address indexed split, address indexed token, uint256 amount, address indexed distributorAddress)"); then
+  echo "UNCHECKED: some DistributeERC20 logs couldn't be read (see above), so the token list is incomplete"
+elif [ -z "$LOGS" ]; then
+  echo "UNCHECKED: no credits found, but an RPC can answer [] for a range it can't serve; confirm on another RPC before saying there's nothing to withdraw"
+else
+  echo "$LOGS" | jq -r '.topics[2]' | sort -u |
+  while read -r T; do
+    [ -n "$T" ] || continue
+    TOKEN=$(cast parse-bytes32-address $T)
+    if OUT=$(cast call $SPLIT_MAIN "getERC20Balance(address,address)(uint256)" $ACCOUNT $TOKEN --rpc-url $RPC_URL); then
+      BAL=${OUT%% *}
+      case $BAL in 0|1) ;; *) echo "$TOKEN $BAL" ;; esac
+    else
+      echo "UNCHECKED $TOKEN: balance read failed"
+    fi
+  done
+fi
 ```
 
-It prints only tokens with something to withdraw. It is slower than the other steps, so try those first. On Ethereum mainnet it reads about 14,000 logs (10 MB of JSON) and checks about 340 tokens, one `eth_call` each: under 3 minutes on Alchemy with `STEP=2000000`. On smaller chains it takes seconds. Expect spam tokens in the output; [check each token](README.md#before-every-transaction) before withdrawing it.
+It prints only tokens with something to withdraw, plus any `UNCHECKED` lines. It is slower than the other steps, so try those first. On Ethereum mainnet it reads about 14,000 logs (10 MB of JSON) and checks about 340 tokens, one `eth_call` each: under 3 minutes on Alchemy with `STEP=2000000`. On smaller chains it takes seconds. Expect spam tokens in the output; [check each token](README.md#before-every-transaction) before withdrawing it.
 
 ## Withdraw
 

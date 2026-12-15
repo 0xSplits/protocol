@@ -58,9 +58,9 @@ Run it from the repo root with Node.js 18 or newer, with `RPC_URL` exported as i
     "…"
   ],
   "results": [
-    { "chainId": 8453, "contract": "0x…a", "type": "splitV1", "role": "recipient", "account": "0x…me", "share": 0.3, "depth": 0 },
-    { "chainId": 8453, "contract": "0x…b", "type": "splitV2.2-push", "role": "recipient", "account": "0x…me", "share": 0.0025, "depth": 0 },
-    { "chainId": 8453, "contract": "0x…c", "type": "splitV2.2-push", "role": "recipient", "account": "0x…b", "share": 0.028561, "depth": 1, "via": ["0x…b"] }
+    { "chainId": 8453, "contract": "0x…a", "type": "splitV1", "role": "recipient", "account": "0x…me", "share": 0.3, "match": "address", "depth": 0 },
+    { "chainId": 8453, "contract": "0x…b", "type": "splitV2.2-push", "role": "recipient", "account": "0x…me", "share": 0.0025, "match": "address", "depth": 0 },
+    { "chainId": 8453, "contract": "0x…c", "type": "splitV2.2-push", "role": "recipient", "account": "0x…b", "share": 0.028561, "match": "address", "depth": 1, "via": ["0x…b"] }
   ],
   "warnings": []
 }
@@ -87,6 +87,17 @@ jq -r '.results[] | select(.role == "recipient" and .depth == 0 and .payoutSplit
 | `liquidSplit` | `holder` | You hold the liquid split's ERC1155 token. `balance` is how many of its 1,000 units, and `share` is `balance / 1000`. |
 
 A liquid split pays its holders through a v1 split it controls. That split's `recipient` results carry `payoutSplitOf` (the liquid split) and a `note`: they list the holders as of the liquid split's last distribution, so don't read their `share` as current. The current holders and shares are the liquid split's `holder` results. The nested search doesn't follow these rows, but it does follow the payout split itself: money sent straight to it reaches the current holders at the next distribution, so a split that pays a payout split shows up like one that pays the liquid split.
+
+### A contract's own rows
+
+If the address you search is itself a contract the scan found (a split, waterfall, swapper, pass-through wallet, vesting module or liquid split from the factories in `deployments/`), the output also has `contractType`, and its own rows come first in `results` with `"match": "contract"` and no `depth`: who has which role in it now, such as a split's recipients and owner or controller, a swapper's beneficiary and owner, or a liquid split's current holders. Rows with `"match": "address"` are the roles the address has in other contracts, as above. Use this to find out what a contract is before acting on it:
+
+- **A payout split.** If the address is the v1 split behind a factory liquid split, the output also has a top-level `payoutSplitOf` (the liquid split): distribute the liquid split, never this split. `contractType` alone says `splitV1` for it. The scan doesn't know the payout splits of liquid splits made outside the factory, such as Chaos's, so the [payout-split check in splits.md](splits.md#which-version-is-it) stays required before distributing any v1 split.
+- **`contractType: null`** means the scan didn't identify the address: it isn't a contract from the factories in `deployments/`, or the scan or reads that would have found it failed. Check `complete` and `warnings` first. Treat null as unknown and stop; it doesn't mean the address is a wallet.
+
+```sh
+jq '{contractType, own: [.results[] | select(.match == "contract") | {role, account, share}]}' my-contracts.json
+```
 
 Every result is the current state: a split you were removed from is not listed, and owners, controllers, beneficiaries and pass-through addresses are read from the contract now, not from history.
 
@@ -126,7 +137,7 @@ On an RPC that accepts large `eth_getLogs` ranges, a scan is roughly a hundred t
 
 ### What it doesn't find
 
-- **Contracts not made by the factories in `deployments/`.** A split, swapper or liquid split deployed some other way doesn't appear in factory events. For example, some liquid splits were deployed directly rather than through `LiquidSplitFactory`.
+- **Contracts not made by the factories in `deployments/`.** A split, swapper or liquid split deployed some other way doesn't appear in factory events. For example, some liquid splits were deployed directly rather than through `LiquidSplitFactory`: the snapshot lists them, and [splits.md](splits.md#liquid-splits-not-made-by-the-factory) covers them.
 - **Diversifiers and recoups as such.** A diversifier is a pass-through wallet that forwards to a split of swappers, and a recoup is a waterfall in front of splits. The script finds those parts: the diversifier's owner shows up as the pass-through wallet's owner, and a recoup shows up as a waterfall and its splits.
 - **Pending control transfers.** A v1 split whose controller has started to hand control to you (`InitiateControlTransfer`) isn't yours until you call `acceptControl`, so it isn't listed.
 
@@ -146,26 +157,36 @@ On Ethereum, pass-through wallets were created by two factories, `PassThroughWal
 
 ### Scan logs in chunks
 
-`cast logs` makes one `eth_getLogs` call, so a scan from a deploy block to today usually fails. This function splits the range, halves the chunk when the RPC returns an error, and prints one log per line:
+`cast logs` makes one `eth_getLogs` call, so a scan from a deploy block to today usually fails. This function splits the range, halves the chunk when the RPC returns an error, and prints one log per line once every block has been read:
 
 ```sh
 # getlogs FROM TO <cast logs arguments...>
 getlogs() {
-  local from=$1 to=$2 step=${STEP:-100000} end out; shift 2
+  local from=$1 to=$2 step=${STEP:-100000} end out tmp; shift 2
+  case $from in ''|*[!0-9]*) echo "getlogs: UNCHECKED: start block '$from' is not a block number" >&2; return 1 ;; esac
+  case $to in ''|*[!0-9]*) echo "getlogs: UNCHECKED: end block '$to' is not a block number" >&2; return 1 ;; esac
+  [ "$from" -le "$to" ] || { echo "getlogs: UNCHECKED: start block $from is after end block $to" >&2; return 1; }
+  tmp=$(mktemp) || return 1
   while [ "$from" -le "$to" ]; do
     end=$(( from + step - 1 )); [ "$end" -gt "$to" ] && end=$to
-    if out=$(cast logs --from-block "$from" --to-block "$end" "$@" --json --rpc-url "$RPC_URL" 2>/dev/null); then
-      printf '%s' "$out" | jq -c '.[]'
+    if out=$(cast logs --from-block "$from" --to-block "$end" "$@" --json --rpc-url "$RPC_URL" 2>/dev/null) &&
+       printf '%s' "$out" | jq -c '.[]' >> "$tmp"; then
       echo "  $end / $to" >&2
       from=$(( end + 1 ))
     elif [ "$step" -gt 1 ]; then
       step=$(( step / 2 ))
     else
-      echo "eth_getLogs keeps failing at block $from" >&2; return 1
+      echo "getlogs: UNCHECKED blocks $from-$to: eth_getLogs keeps failing at block $from, so no logs were printed" >&2
+      rm -f "$tmp"; return 1
     fi
   done
+  cat "$tmp"; rm -f "$tmp"
 }
 ```
+
+If a range keeps failing, or a bound isn't a block number (for example `TO=$(cast block-number ...)` failed, or a `deployBlock` is `null`), `getlogs` prints no logs at all, says `UNCHECKED` on stderr and returns 1. Its output is then unchecked, not empty. Where a result is acted on, capture it first (`if LOGS=$(getlogs ...); then ...`) and report the failure, as the [withdraw](withdraw.md#which-tokens) and [liquid split](splits.md#liquid-split) recipes do. The recipes on this page pipe `getlogs` straight into `jq` to stay short: a failure still prints its `UNCHECKED` line, but the rest of the pipe carries on with what it has, so if you see one, that recipe's result is incomplete. Fix the RPC or range and run it again.
+
+An RPC can also answer a range with an empty list instead of an error. `getlogs` can't tell that from a range with no events; see `complete` in [Not found or not checked](#not-found-or-not-checked).
 
 `STEP` sets the starting chunk. Use your provider's documented limit if you know it. Unlike the script, this function never grows the chunk again, so a large `STEP` that fails once stays halved.
 

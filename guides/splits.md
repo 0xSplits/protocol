@@ -27,7 +27,7 @@ jq -r --arg f "$FACTORY" '.contracts | to_entries[] | select((.value.address|asc
 
 `cast call $SPLIT "eip712Domain()(bytes1,string,string,uint256,address,bytes32,uint256[])"` is a second check. Its name and version are `splitWallet` `2` (v2.0), `splitWallet` `2.1` (v2.1), or `PullSplit`/`PushSplit` `2.2` (v2.2).
 
-If neither matches, the address is not a split on this chain. It may be another Splits contract; see [find-your-contracts.md](find-your-contracts.md). If you can't tell what it is, stop and report it as unknown. Don't call distribute on a guess.
+If neither matches, the address is not a split on this chain. It may be another Splits contract: run the live scan with the contract's own address (`node scripts/find-contracts.mjs --address $SPLIT`). If the scan found it, the output's `contractType` and its rows with `"match": "contract"` give its type and who has which role in it ([find-your-contracts.md](find-your-contracts.md#a-contracts-own-rows)). If you still can't tell what it is, stop and report it as unknown. Don't call distribute on a guess.
 
 For a v1 split, check it isn't the payout split of a [liquid split](#liquid-split). Those look like normal v1 splits, but their recipients are the token holders at the last distribution. Distributing one through `SplitMain` sends its funds to those old holders, and can't be undone.
 
@@ -44,7 +44,7 @@ CODE=$(cast code $CONTROLLER --rpc-url $RPC_URL) && {
 echo "payout split of a liquid split: $LS_CHECK (controller $CONTROLLER)"
 ```
 
-- **`yes`:** stop. Distribute the liquid split (`LS=$CONTROLLER`) with its own `distributeFunds` instead.
+- **`yes`:** stop. Distribute the liquid split (`LS=$CONTROLLER`) with its own distribute function instead: `distributeFunds` for a factory clone, or the one from [Liquid splits not made by the factory](#liquid-splits-not-made-by-the-factory).
 - **`no`:** a normal v1 split. Carry on.
 - **`failed`, or nothing printed:** an RPC call failed, so the check didn't run. Run it again. Don't distribute until it prints `yes` or `no`.
 
@@ -312,7 +312,7 @@ The shares, and the distributor fee, are credited inside `SplitMain`. Recipients
 
 ### Liquid split
 
-A [liquid split](../docs/liquid-split.md) pays the current holders of its ERC-1155 token through a v1 split it controls (`payoutSplit()`). Distribute it with the liquid split's own `distributeFunds`, which sets that split's recipients to the holders you pass and distributes in one step. Don't distribute `payoutSplit` through `SplitMain` ([why](#which-version-is-it)).
+A [liquid split](../docs/liquid-split.md) pays the current holders of its ERC-1155 token through a v1 split it controls (`payoutSplit()`). This recipe is for liquid splits made by `LiquidSplitFactory`; for any other, see [Liquid splits not made by the factory](#liquid-splits-not-made-by-the-factory). Distribute it with the liquid split's own `distributeFunds`, which sets that split's recipients to the holders you pass and distributes in one step. Don't distribute `payoutSplit` through `SplitMain` ([why](#which-version-is-it)).
 
 `distributeFunds` needs the full holder list described in [the accounts list](../docs/liquid-split.md#the-accounts-list). Start from the snapshot's holders (`liquid-split-holders.csv.gz`, from the [snapshot release](snapshot.md#download)) and check their balances now:
 
@@ -334,9 +334,12 @@ A total of 1000 proves no holder is missing. If it's less, tokens moved after th
 ```sh
 FROM=$(jq -r '.contracts.LiquidSplitFactory.deployBlock' $DEPLOYMENTS)
 TO=$(cast block-number --rpc-url $RPC_URL)
-CANDIDATES=$( { getlogs $FROM $TO --address $LS "TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 amount)"
-                getlogs $FROM $TO --address $LS "TransferBatch(address indexed operator, address indexed from, address indexed to, uint256[] ids, uint256[] amounts)"
-              } | jq -r '.topics[3]' | sort -u | while read -r T; do cast parse-bytes32-address $T | tr 'A-F' 'a-f'; done)
+if SINGLE=$(getlogs $FROM $TO --address $LS "TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 amount)") &&
+   MULTI=$(getlogs $FROM $TO --address $LS "TransferBatch(address indexed operator, address indexed from, address indexed to, uint256[] ids, uint256[] amounts)"); then
+  CANDIDATES=$(printf '%s\n%s\n' "$SINGLE" "$MULTI" | jq -r '.topics[3] // empty' | sort -u | while read -r T; do cast parse-bytes32-address $T | tr 'A-F' 'a-f'; done)
+else
+  echo "UNCHECKED: transfer logs couldn't be read; don't distribute"
+fi
 ```
 
 If the total still isn't 1000, stop. Then distribute, with `0x0000000000000000000000000000000000000000` for ETH or an ERC20's address:
@@ -347,6 +350,80 @@ cast send $LS "distributeFunds(address,address[],address)" $TOKEN "$ACCOUNTS" $M
 ```
 
 The holders' shares are credited in `SplitMain`, like any v1 split; they then [withdraw](withdraw.md).
+
+#### Liquid splits not made by the factory
+
+A liquid split that `LiquidSplitFactory` didn't create has its own contract and ABI, so the recipe above doesn't apply as is. The snapshot marks them: `not_factory_generated` in `contracts-by-address.csv.gz`, and `is_factory_generated` = `f` in `liquid-splits.csv.gz`. The payout-split rule is the same for all of them: never distribute the payout split through `SplitMain`.
+
+**Songcamp Chaos, Ethereum (chain 1), `0x8427e46826a520b1264B55f31fCB5DDFDc31E349`.** An ERC-721 (`ChaosSongs`, [verified source](https://repo.sourcify.dev/1/0x8427e46826a520b1264B55f31fCB5DDFDc31E349)), deployed at block 14891074, with payout split `0x2bcc9b134f90fb45bd73de3b3af20cde96cc241b`. Only its 1,000 "supercharged" tokens (ids 0 to 999) count: a holder's weight is `superchargeBalances(holder)` out of 1,000. There is no `distributeFunds`. It has one function per kind of token:
+
+```
+distributeETH(address[] accounts, address distributorAddress)
+distributeERC20(address[] accounts, address token, address distributorAddress)
+```
+
+`accounts` is every holder with a nonzero `superchargeBalances`, sorted and unique. Take the candidates from its own `Transfer` events since its deployment block, with the [`getlogs` function](find-your-contracts.md#scan-logs-in-chunks), then keep those with a balance:
+
+```sh
+LS=0x8427e46826a520b1264B55f31fCB5DDFDc31E349    # chain 1 only
+[ "$(cast chain-id --rpc-url $RPC_URL)" = 1 ] || echo "wrong chain: Chaos is on Ethereum"
+TO=$(cast block-number --rpc-url $RPC_URL)
+if LOGS=$(getlogs 14891074 $TO --address $LS "Transfer(address indexed from, address indexed to, uint256 indexed tokenId)"); then
+  HOLDERS=$(echo "$LOGS" | jq -r '.topics[2] // empty' | sort -u | while read -r T; do
+    A=$(cast parse-bytes32-address $T | tr 'A-F' 'a-f')
+    if B=$(cast call $LS "superchargeBalances(address)(uint32)" $A --rpc-url $RPC_URL); then
+      [ "$B" != 0 ] && echo "$A $B"
+    else
+      echo "$A UNCHECKED"
+    fi
+  done | LC_ALL=C sort -u)
+  echo "$HOLDERS" | grep UNCHECKED                                    # must print nothing
+  echo "$HOLDERS" | awk '{ s += $2 } END { print "total", s }'       # must be 1000
+  ACCOUNTS="[$(echo "$HOLDERS" | cut -d' ' -f1 | paste -sd, -)]"
+else
+  echo "UNCHECKED: Transfer logs couldn't be read; don't distribute"
+fi
+```
+
+Stop unless nothing is `UNCHECKED` and the total is 1000. Then simulate on a pinned fork of Ethereum mainnet ([how](README.md#before-every-transaction)): `distributeETH` for ETH, and `distributeERC20` with the token's address for an ERC20. Don't pass the zero address as a token.
+
+```sh
+cast send $LS "distributeETH(address[],address)" "$ACCOUNTS" $ME --from $ME --unlocked --rpc-url http://localhost:8545
+cast send $LS "distributeERC20(address[],address,address)" "$ACCOUNTS" $TOKEN $ME --from $ME --unlocked --rpc-url http://localhost:8545
+```
+
+Each moves the contract's whole balance of that token into the payout split and distributes it in `SplitMain`. Check on the fork that each holder's `SplitMain` balance (`getETHBalance`, `getERC20Balance`) went up by its share. Then send the one you need for real.
+
+**Every other liquid split not made by the factory** (60 in the snapshot) is one of two kinds. Check which from its bytecode; if the code is an EIP-1167 clone (`0x363d3d373d3d3d363d73…`), check the implementation address it names:
+
+```sh
+cast code $LS --rpc-url $RPC_URL | cast selectors | grep -E '0xd3561ecd|0xdca7a907'
+```
+
+- **ERC-1155, with `distributeFunds(address,address[],address)` (`0xd3561ecd`).** The same interface as a factory clone, so use the [recipe above](#liquid-split) with two changes. Take transfer events from the liquid split's own deployment block, not the factory's. And weigh each holder with `scaledPercentBalanceOf(holder)(uint32)` in place of `balanceOf(holder, 0)`: the weights must add up to exactly 1000000, since some of these don't use 1,000 units of token id 0.
+- **ERC-20, with `distributeFunds(address,address[])` (`0xdca7a907`).** Shares are an ERC-20 token, and `distributeFunds(token, accounts)` takes no distributor address. Take the candidates from the contract's own `Transfer(address indexed from, address indexed to, uint256 value)` events since its deployment block (`.topics[2]` is the receiver), keep those with a nonzero `scaledPercentBalanceOf`, and check the weights add up to exactly 1000000.
+
+The simulation you run before sending tells you when this path can't distribute one. These reverts all mean stop and report it:
+
+- `DistributionWhileFunding()` (`0x8b3e7d2b`): distribution is locked while its raise is open.
+- `InvalidSplit__TooFewAccounts`: there is only one holder, and `SplitMain` needs at least two accounts.
+- `InvalidAllocationsSum` with a complete holder list: the weights don't round to exactly 1,000,000.
+
+For either kind, if the weights don't add up to 1000000, or the code matches neither selector, stop and report it too: read the verified source on the chain's block explorer before building any other call. Simulate on a fork as for Chaos.
+
+<details>
+<summary>The 60 others in the snapshot, by kind</summary>
+
+| Chain | Kind | Count | Liquid splits |
+|---|---|---|---|
+| Base (8453) | ERC-1155 (`0xd3561ecd`) | 31 | `0x0a4f583d83e1fe06a7ec9993d1de6bdadc3e725a`, `0x0d1b9f03f4fb348f301e9d6cf93971eaacfd6297`, `0x1bbcbe70a672c5b1594c51fbb53f55e92b11b975`, `0x29d6f95f21455b13a276e386ab19fd04c0387b35`, `0x2b6dfff5870a18ceaab3e69d3072508564ce4601`, `0x2cf9d6753c5d66fe644fa6724a4d6fc1aa46b204`, `0x2d4ec7fb9ec71478044039c9093bb1f2dad5d9f5`, `0x5dac4f91b903ca761584dabf1349778367868736`, `0x5e0fe3f82c1ca37e8ade9774625bbf4ebbb068bb`, `0x712ed147010229e112ac11327e29835ad23606d8`, `0x842304f0c9da3a3ce225a3d0bcdcb1e4369e2c2b`, `0x855bdad48454a354a7b4d3cb29b55d68c33018df`, `0x8933bfe5510506e5d9997698638f4027a6048927`, `0xa8452dce82b93d773572a3960cb8915776266313`, `0xac1ee992dead051b34b19dbd6b67fd22ae2b12df`, `0xacebb28af81847466a121a38682cbd68dd76abd6`, `0xaf0d705cca79fbd67a83f4a39b5d0c63e1d0a1d6`, `0xb2be38217f63455f3c3f9aa69c05b03899df6d1e`, `0xb690412529c18b1b3ceaf1a4552c4bc3a2c0a724`, `0xbe8ddf00921de5167c381401a40a87221b9532a4`, `0xce988222930aaa1d99a3df77739622996c93238d`, `0xd377d8a3a446e0cc83428d432c74b7372c2d9a94`, `0xd6a97126d0d5de72363b5e2077399e08689bb89f`, `0xd891f49ad7d8eceee15947212cd68b4397e6cd0a`, `0xe0f83d3cd917a7942860e78facc248acf57a16fe`, `0xe1b5d6c96db90b6b951c79092a277754e69c7eaf`, `0xe28233357035de2884591c29ae5c4f7b9674beb2`, `0xe88de15e9a3f1a568117d81791006f47b1dcac77`, `0xecca7f015320249dcee58444de76e4461f7577a5`, `0xf9ddbb75f1502ec0d5ed659ffccea7ee1df7ad72`, `0xfc3fa8920bd872e5d05c13f6f953b7b9272b99eb` |
+| Base (8453) | ERC-20 (`0xdca7a907`) | 1 | `0x02fa29cfa0cdf8aed0029e53beaab09cf22ac551` |
+| Base Sepolia (84532) | ERC-1155 (`0xd3561ecd`) | 3 | `0x150913f66a18c85c28790a64ef0639510b5a1141`, `0x521d4836d261a768680e1bd50ff711099bafcd70`, `0xcf9dd1128b427cac7f095a2765b31ffba9e43105` |
+| Polygon (137) | ERC-1155 (`0xd3561ecd`) | 6 | `0x09e8e1ecbc91e3d23335aee857c9960f199816c7`, `0x11983430dc300ebbe5fbed177600019d7fdd1e7d`, `0x6726747a6dc08c9a85257782553297e8a5936c14`, `0x79f06e437a1e8e7333bcf282348487ab5299741e`, `0xcad4f626c4042c95c6fccbaecfeebb16eff47d13`, `0xfda30c4921d04b83318e37552b6287664a08681a` |
+| Polygon (137) | ERC-20 (`0xdca7a907`) | 6 | `0x8cf72a00b388bae1c4a1b9c227f2f3f367c559ef`, `0x8f944290506ee9224de31c419ac7d92304d4e728`, `0xa278e763c368ff1eb7a37a3c7300100c1f0c4b38`, `0xb42b5787a9ed1e4fba1040c81c42d3069f4b20db`, `0xc4325de769c397fe106cf289bce3ed7300012797`, `0xcba35450bfda51edaff704a520f8bb10f2e41d2d` |
+| Sepolia (11155111) | ERC-1155 (`0xd3561ecd`) | 13 | `0x2395eb2307edb377b40779c880341db28e239f65`, `0x29a232d1c1a529e8908e489c1856561bcae50fc0`, `0x4e069d3ca846ac5b62ec83d02d4bbffe75887e0a`, `0x4fed48b33867b0c356014c170755544c8280644e`, `0x6206b8e61257f21e9bddc4dc356df8d8ae694953`, `0x8b16442143b38d8a7b0d116c6860a241abf98788`, `0x9d9d8256dbcd5bf9e4884ab84f1266a92aa764a5`, `0xc7c490fc978be6e369e534a245165e071b756439`, `0xd492df1e59a3e14c986e3b5c00f8f2762abe0bef`, `0xdc55a5fffa40a5623e2aa31c60004318efe8cc04`, `0xde9a1116a05fb6c8f6b219dfbdc46083303db9ee`, `0xe97c8531de788ba2953367b9e3bb8a42503d0403`, `0xf51e61991c7484630e9bab2978f1cc1b7392db9c` |
+
+</details>
 
 ### Nested splits
 

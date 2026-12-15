@@ -82,7 +82,7 @@ cast logs --json --from-block $FROM --to-block $TO "Transfer(address indexed fro
   --rpc-url $RPC_URL | jq -r '.[].address' | sort -u
 ```
 
-If your provider limits `eth_getLogs` ranges, use the [`getlogs` function](find-your-contracts.md#scan-logs-in-chunks) instead: `getlogs $FROM $TO "Transfer(address indexed from, address indexed to, uint256 value)" "" $ADDR | jq -r .address | sort -u`. Expect spam tokens in the list; check the balances you care about with `balanceOf`.
+If your provider limits `eth_getLogs` ranges, use the [`getlogs` function](find-your-contracts.md#scan-logs-in-chunks) instead: `LOGS=$(getlogs $FROM $TO "Transfer(address indexed from, address indexed to, uint256 value)" "" $ADDR) && echo "$LOGS" | jq -r .address | sort -u`. If `getlogs` fails, the list is unchecked, not empty. Expect spam tokens in the list; check the balances you care about with `balanceOf`.
 
 ### Get a new contract's address from the receipt
 
