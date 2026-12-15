@@ -256,4 +256,4 @@ Both contracts send the native token with a plain call. If the account is a cont
 
 ### If the account is a split
 
-A split's credited balance is distributed, not withdrawn: see [nested splits](splits.md#nested-splits).
+Withdraw only a credit in the other version's ledger: a v1 split's in the Warehouse, or a v2 split's in `SplitMain`. Use the steps above with `ACCOUNT` set to the split, then [distribute](splits.md#distribute) the split. `SplitMain` has no pause, and a v1 split can't pause its Warehouse withdrawals, so anyone can withdraw it; distributing follows the usual checks. A credit in the split's own ledger stays put: its distribute includes it. See [the other ledger](splits.md#the-other-ledger).
